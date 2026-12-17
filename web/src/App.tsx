@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { reelforgeConfig } from "../../reelforge.config";
 
 type SectionId = "watch" | "edit" | "create";
 
-const sectionDetails: Record<SectionId, { eyebrow: string; title: string; description: string; icon: string; note: string }> = {
+const themeStyle = {\n  "--accent": reelforgeConfig.brand.accent,\n  "--accent-strong": reelforgeConfig.brand.accentStrong,\n  "--app-background": reelforgeConfig.brand.background\n} as CSSProperties;\n\nconst sectionDetails: Record<SectionId, { eyebrow: string; title: string; description: string; icon: string; note: string }> = {
   watch: {
     eyebrow: "UNDERSTAND YOUR FOOTAGE",
     title: "Every moment, understood.",
@@ -99,7 +99,7 @@ export default function App() {
 
   if (!authenticated) {
     return (
-      <main className="login-screen">
+      <main className="login-screen" style={themeStyle}>
         <div className="login-orbit orbit-one" />
         <div className="login-orbit orbit-two" />
         <section className="login-card">
@@ -135,7 +135,7 @@ export default function App() {
   const current = sectionDetails[activeSection];
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" style={themeStyle}>
       <aside className="sidebar">
         <Brand />
         <div className="side-label">WORKSPACE</div>
