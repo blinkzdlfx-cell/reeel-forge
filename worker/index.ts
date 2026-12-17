@@ -1,4 +1,5 @@
 import { neon } from "@neondatabase/serverless";
+import { reelforgeConfig } from "../reelforge.config";
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -9,10 +10,10 @@ interface Env {
 
 const COOKIE_NAME = "__Host-rf_session";
 const encoder = new TextEncoder();
-const SESSION_SECONDS = 12 * 60 * 60;
-const LOGIN_WINDOW_MINUTES = 15;
-const LOGIN_MAX_ATTEMPTS = 5;
-const LOGIN_BLOCK_MINUTES = 15;
+const SESSION_SECONDS = reelforgeConfig.security.sessionDurationSeconds;
+const LOGIN_WINDOW_MINUTES = reelforgeConfig.security.loginWindowSeconds / 60;
+const LOGIN_MAX_ATTEMPTS = reelforgeConfig.security.maxLoginAttempts;
+const LOGIN_BLOCK_MINUTES = reelforgeConfig.security.loginBlockSeconds / 60;
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   const responseHeaders = new Headers(headers);
