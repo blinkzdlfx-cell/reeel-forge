@@ -8,7 +8,7 @@ const products: {id:Product;eyebrow:string;title:string;description:string;detai
 {id:"EDIT",eyebrow:"TRANSFORM",title:"Shape the story.",description:"Plan and refine edits without losing the original. Every approved version stays yours.",detail:"Non-destructive editing"},
 {id:"CREATE",eyebrow:"GENERATE",title:"Make something move.",description:"Build motion-graphics videos from an idea, with no footage required.",detail:"Motion graphics studio"}];
 async function api(path:string,init?:RequestInit){const response=await fetch(path,{...init,headers:{"content-type":"application/json",...init?.headers},credentials:"same-origin"});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error||"Something went wrong.");return body;}
-function readable(value:string){return value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase())}
+function readable(value:string){return value.replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase())}
 export default function App(){
  const [session,setSession]=useState<{authenticated:boolean}|null>(null),[password,setPassword]=useState(""),[showPassword,setShowPassword]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[mode,setMode]=useState<Mode>("automatic"),[selected,setSelected]=useState<Product|null>(null),[status,setStatus]=useState("Checking secure connection");
  const [jobs,setJobs]=useState<Job[]>([]),[jobsError,setJobsError]=useState(""),[jobBusy,setJobBusy]=useState(false),[simulateFailure,setSimulateFailure]=useState(false),[events,setEvents]=useState<JobEvent[]>([]),[eventsFor,setEventsFor]=useState<string|null>(null);
