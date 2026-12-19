@@ -143,12 +143,16 @@ async function route(request: Request, env: Env) {
   if (pathname.startsWith("/api/")) {
     if (!await valid(request, env.SESSION_SECRET || "")) return json({ error: "Authentication required." }, 401);
     if (pathname === "/api/jobs/test" && request.method === "POST") {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin) return json({ error: "Invalid request origin." }, 403);
       if (!env.GITHUB_DISPATCH_TOKEN) return json({ error: "Job dispatch is not configured yet." }, 503);
       let body: { mode?: string; idempotency_key?: string };
       try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid request." }, 400); }
+      if (!body || typeof body !== "object") return json({ error: "Invalid request." }, 400);
       const mode = body.mode || "automatic";
+      if (body.idempotency_key !== undefined && (typeof body.idempotency_key !== "string" || body.idempotency_key.length < 1 || body.idempotency_key.length > 128)) return json({ error: "Invalid idempotency key." }, 400);
       const key = body.idempotency_key || crypto.randomUUID();
-      if (!["automatic","guided","manual"].includes(mode) || key.length > 128) return json({ error: "Invalid job options." }, 400);
+      if (!["automatic","guided","manual"].includes(mode)) return json({ error: "Invalid job options." }, 400);
       const sql = neon(env.DATABASE_URL);
       const rows = await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload) values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test')) on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,created_at`;
       let job = rows[0];
@@ -159,7 +163,9 @@ async function route(request: Request, env: Env) {
         return json({ job, reused: true });
       }
       await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'created','queued',jsonb_build_object('source','owner_dashboard'))`;
-      const dispatched = await dispatchTestJob(String(job.id), env.GITHUB_DISPATCH_TOKEN);
+      let dispatched: Response;
+      try { dispatched = await dispatchTestJob(String(job.id), env.GITHUB_DISPATCH_TOKEN); }
+      catch { dispatched = new Response(null, { status: 503 }); }
       if (!dispatched.ok) {
         await sql`update jobs set status='failed',error_code='dispatch_failed',stage='dispatch_failed',completed_at=now(),updated_at=now() where id=${job.id}::uuid and status='queued'`;
         await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${dispatched.status}))`;
