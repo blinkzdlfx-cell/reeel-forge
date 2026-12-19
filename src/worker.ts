@@ -13,6 +13,11 @@ const SESSION_SECONDS = 604800;
 const GITHUB_REPOSITORY = "blinkzdlfx-cell/reeel-forge";
 const MAX_ATTEMPTS = 3;
 
+function logError(event:string,error:unknown,context:Record<string,string|number|boolean|null>={}) {
+  const value=error instanceof Error?{name:error.name,message:error.message,stack:error.stack}: {name:"UnknownError",message:String(error)};
+  console.error(JSON.stringify({level:"error",service:"reelforge",event,timestamp:new Date().toISOString(),...context,error:value}));
+}
+
 function json(data: unknown, status = 200, headers: HeadersInit = {}) {
   return new Response(JSON.stringify(data), { status, headers: {
     "content-type": "application/json; charset=utf-8", "cache-control": "no-store, no-cache, must-revalidate",
@@ -22,7 +27,7 @@ function json(data: unknown, status = 200, headers: HeadersInit = {}) {
 async function healthResponse(method: string, env: Env) {
   let status = 200; let payload: {ok:boolean;service:string;database:string};
   try { await neon(env.DATABASE_URL)`select 1 as ok`; payload={ok:true,service:"reelforge",database:"connected"}; }
-  catch { status=503; payload={ok:false,service:"reelforge",database:"unavailable"}; }
+  catch(error) { logError("health_database_check_failed",error);status=503; payload={ok:false,service:"reelforge",database:"unavailable"}; }
   const response=json(payload,status); return method==="HEAD"?new Response(null,{status,headers:response.headers}):response;
 }
 function b64url(bytes: Uint8Array) { let s=""; for(const b of bytes)s+=String.fromCharCode(b); return btoa(s).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_"); }
@@ -63,8 +68,8 @@ async function sendJob(jobId:string,env:Env) {
     await sql`update jobs set status='failed',error_code='dispatch_attempts_exhausted',stage='dispatch_attempts_exhausted',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued' and dispatch_attempts >= 5`;
     return false;
   }
-  try{const response=await dispatchJob(jobId,env.GITHUB_DISPATCH_TOKEN);if(response.ok)return true;await recordDispatchFailure(env,jobId,response.status);return false}
-  catch{await recordDispatchFailure(env,jobId,503);return false}
+  try{const response=await dispatchJob(jobId,env.GITHUB_DISPATCH_TOKEN);if(response.ok)return true;const detail=(await response.text().catch(()=>"" )).slice(0,1200);logError("github_dispatch_rejected",new Error("GitHub Actions workflow dispatch was rejected"),{job_id:jobId,http_status:response.status,response_body:detail});await recordDispatchFailure(env,jobId,response.status);return false}
+  catch(error){logError("github_dispatch_exception",error,{job_id:jobId});await recordDispatchFailure(env,jobId,503);return false}
 }
 async function recoverJobs(env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return;
@@ -212,6 +217,19 @@ async function route(request:Request,env:Env) {
   return env.ASSETS.fetch(request);
 }
 export default {
-  async fetch(request:Request,env:Env){try{return await route(request,env)}catch{return json({error:"Internal service error."},500)}},
-  async scheduled(_controller:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}){ctx.waitUntil(recoverJobs(env))}
+  async fetch(request:Request,env:Env){
+    const requestId=crypto.randomUUID();
+    try {
+      const response=await route(request,env);
+      response.headers.set("x-reelforge-request-id",requestId);
+      return response;
+    } catch(error) {
+      const url=new URL(request.url);
+      logError("unhandled_request_exception",error,{request_id:requestId,method:request.method,path:url.pathname});
+      return json({error:"Internal service error.",request_id:requestId},500,{"x-reelforge-request-id":requestId});
+    }
+  },
+  async scheduled(_controller:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}) {
+    ctx.waitUntil(recoverJobs(env).catch(error=>{logError("scheduled_recovery_failed",error);}));
+  }
 };
