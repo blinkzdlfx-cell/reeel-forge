@@ -1,0 +1,52 @@
+name: ReelForge foundation job
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Queued ReelForge test job ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: reelforge-job-${{ inputs.job_id }}
+  cancel-in-progress: false
+jobs:
+  foundation-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate configuration
+        env:
+          WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          set -euo pipefail
+          test -n "$WORKER_URL" || { echo "Missing REELFORGE_WORKER_URL"; exit 1; }
+          test -n "$CALLBACK_SECRET" || { echo "Missing REELFORGE_CALLBACK_SECRET"; exit 1; }
+          [[ "$JOB_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "Invalid job ID"; exit 1; }
+      - name: Claim job and record completion
+        env:
+          WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          set -euo pipefail
+          post_signed() {
+            local path="$1"
+            local body="$2"
+            local timestamp
+            local signature
+            timestamp="$(date +%s)"
+            signature="$(printf '%s' "$timestamp.$body" | openssl dgst -sha256 -hmac "$CALLBACK_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+            curl --silent --show-error --fail-with-body \
+              -H "content-type: application/json" \
+              -H "x-rf-timestamp: $timestamp" \
+              -H "x-rf-signature: $signature" \
+              --data "$body" "$WORKER_URL$path"
+          }
+          post_signed "/api/internal/jobs/claim" "{\"job_id\":\"$JOB_ID\"}"
+          post_signed "/api/internal/jobs/progress" "{\"job_id\":\"$JOB_ID\",\"status\":\"running\",\"stage\":\"runner_verified\",\"progress\":75}"
+          post_signed "/api/internal/jobs/progress" "{\"job_id\":\"$JOB_ID\",\"status\":\"succeeded\",\"stage\":\"complete\",\"progress\":100}"
