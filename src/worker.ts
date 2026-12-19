@@ -68,7 +68,7 @@ async function recoverJobs(env:Env) {
     stage=case when cancel_requested_at is not null then 'cancelled_after_lease_expiry' when attempt < ${MAX_ATTEMPTS} then 'requeued_after_lease_expiry' else 'timed_out' end,
     completed_at=case when cancel_requested_at is not null or attempt >= ${MAX_ATTEMPTS} then now() else null end,
     heartbeat_at=null,updated_at=now()
-    where status='running' and heartbeat_at < now()-interval '3 minutes'
+    where status='running' and (heartbeat_at is null or heartbeat_at < now()-interval '3 minutes')
     returning id,status,attempt,last_checkpoint`;
   for(const job of stale){
     await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,${job.status==='queued'?'recovered':job.status==='cancelled'?'cancelled':'timed_out'},${job.status==='queued'?'requeued_after_lease_expiry':job.status==='cancelled'?'cancelled_after_lease_expiry':'timed_out'},jsonb_build_object('attempt',${job.attempt},'checkpoint',${job.last_checkpoint}))`;
