@@ -146,16 +146,22 @@ async function route(request:Request,env:Env) {
       const finalStatus=body.status;if(finalStatus!=="succeeded"&&finalStatus!=="failed"&&finalStatus!=="cancelled")return json({error:"Invalid final status."},400);
       const stage=typeof body.stage==="string"?body.stage.slice(0,80):String(finalStatus);
       const errorCode=finalStatus==="failed"?(typeof body.error_code==="string"?body.error_code.slice(0,80):"processing_failed"):null;
-      const rows=await sql`with accepted as (
-        insert into job_events(job_id,event_type,stage,safe_details,callback_id)
-        values(${jobId}::uuid,${finalStatus},${stage},jsonb_build_object('error_code',${errorCode}),${eventId})
-        on conflict(callback_id) where callback_id is not null do nothing returning id
-      ), changed as (
-        update jobs set status=${finalStatus},stage=${stage},progress=case when ${finalStatus}='succeeded' then 100 else progress end,
-          error_code=${errorCode},completed_at=now(),heartbeat_at=now(),updated_at=now()
-        where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
-        returning id
-      ) select id from changed`;
+      let rows: Record<string, any>[];
+      try {
+        rows=await sql`with accepted as (
+          insert into job_events(job_id,event_type,stage,safe_details,callback_id)
+          values(${jobId}::uuid,${finalStatus},${stage},jsonb_build_object('error_code',${errorCode}::text),${eventId})
+          on conflict(callback_id) where callback_id is not null do nothing returning id
+        ), changed as (
+          update jobs set status=${finalStatus},stage=${stage},progress=case when ${finalStatus}='succeeded' then 100 else progress end,
+            error_code=${errorCode},completed_at=now(),heartbeat_at=now(),updated_at=now()
+          where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
+          returning id
+        ) select id from changed`;
+      } catch(error) {
+        logError("job_finish_callback_failed",error,{job_id:jobId,final_status:String(finalStatus)});
+        throw error;
+      }
       if(!rows.length){const dup=await sql`select id from job_events where callback_id=${eventId} limit 1`;if(dup.length)return json({accepted:true,duplicate:true});return json({error:"Job is not running or callback was already consumed."},409)}
       return json({accepted:true});
     }
