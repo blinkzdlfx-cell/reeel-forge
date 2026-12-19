@@ -334,3 +334,38 @@ Therefore, **Phase 1 remains in progress**. The next tasks are to validate the b
 - HyperFrames CLI: https://github.com/heygen-com/hyperframes/blob/main/packages/cli/README.md
 
 Provider limits and terms can change. Recheck them before implementation and before each release.
+
+
+## 13. Phase 2 implementation status — 19 December 2026
+
+The durable job lifecycle has been implemented in the repository branch `feat/phase-2-complete-lifecycle`; it is not considered production-verified until the pull request is merged, the two new platform secrets are configured, and the owner completes the live acceptance test.
+
+### Implemented in this branch
+
+- Owner-authenticated job creation with a unique idempotency key and a stable job record in Postgres.
+- GitHub Actions workflow dispatch using a repository-scoped token held only as a Worker secret.
+- Atomic queued-job claim; a job can be claimed only once per queue attempt.
+- HMAC-SHA256 callback authentication with a five-minute timestamp window and a signed unique event ID.
+- Database uniqueness for callback event IDs, making callback replays idempotent and preventing duplicate state transitions.
+- Heartbeats, monotonic progress, durable JSON checkpoints, and runner resume from the last recorded stage.
+- Bounded attempts (three by default), manual retry, automatic recovery of stale running jobs, and automatic retry of the deliberately simulated transient test failure.
+- Owner cancellation: queued jobs are cancelled immediately; running jobs stop at the next heartbeat checkpoint. Recovery will not restart a job with a pending cancellation.
+- A five-minute production Worker Cron for stale leases and stranded queued-job recovery.
+- Job listing, status, progress, event history, cancel, and retry APIs.
+- A phone-friendly dashboard for creating normal and recovery-test jobs, monitoring status, viewing history, and invoking cancellation or retry.
+- The runner is intentionally a non-media foundation test. It does not claim to process WATCH, EDIT, or CREATE media.
+
+### Database changes applied to ReelForge
+
+On the dedicated ReelForge project `still-thunder-53391560`, default branch `br-dry-credit-bhu2zj6p`, database `reelforge`, migrations `0002_durable_jobs` and `0003_job_recovery_and_callback_deduplication` were applied and verified. The new columns, indexes, and migration records are present.
+
+### Still required before Phase 2 acceptance
+
+1. Merge this branch after CI passes and confirm the production Worker deployment includes the Cron trigger.
+2. Add Worker secrets `GITHUB_DISPATCH_TOKEN` and `JOB_CALLBACK_SECRET`.
+3. Add GitHub Actions secrets `REELFORGE_WORKER_URL` and `REELFORGE_CALLBACK_SECRET`; the callback secret must exactly match the Worker secret.
+4. Run a normal job to success from the phone dashboard.
+5. Run the simulated-failure job and verify the scheduled recovery retries it and the next attempt succeeds.
+6. Verify cancellation, manual retry, checkpoint persistence, callback replay rejection, and event history in the live database.
+
+**Phase 2 is not complete until those live checks pass.** No media-processing workflow is included in this phase; those are later product phases.
