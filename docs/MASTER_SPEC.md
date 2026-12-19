@@ -17,7 +17,7 @@ This document consolidates the original ReelForge build brief, the product-exper
 3. Use **Neon Postgres** as the durable source of truth for projects, job state, checkpoints, transcripts, timelines, edit plans, versions, and usage records.
 4. Use **Neon Object Storage** for original uploads, temporary media, thumbnails, and finished exports. Keep storage behind a small adapter so it can be replaced later.
 5. Use **GitHub Actions** as the initial media-processing engine. FFmpeg, ffprobe, HyperFrames, and the WATCH / EDIT / CREATE processing scripts run on GitHub-hosted runners.
-6. Do **not** use Cloudflare Workflows for the initial architecture. This is a simplification decision, not a claim that a Worker has only 10 milliseconds of total wall-clock time. Worker CPU time is distinct from time waiting on network requests. GitHub Actions already provides the execution environment required for FFmpeg and rendering.
+6. Do **not** use Cloudflare Workflows in the initial architecture. The current Free-plan documentation shows 10 ms of CPU time per Workflow step but unlimited wall-clock duration per step; waiting on network I/O does not consume CPU. Therefore, the 10 ms limit does not make Workflows unusable for orchestration. We are not selecting them because adding a second orchestration layer alongside GitHub Actions and Neon would duplicate coordination and recovery responsibilities. GitHub Actions is already the processing engine specified in the original brief, and Neon remains the durable source of truth. Reconsider Workflows only if orchestration complexity later outgrows this design; if adopted, use them for lightweight coordination, not FFmpeg or rendering.
 7. Do not treat Neon as a background execution engine. Neon stores durable job state; GitHub Actions executes jobs.
 8. Use Cloudflare Workers AI Whisper large-v3-turbo only within its current free daily Neuron allowance. Do not enable a paid Workers plan.
 9. Gemini API Free is technically available for limited models, but its data-use terms matter: free-tier prompts and responses may be used to improve Google products. Do not send private footage, transcripts, or confidential ideas without clear owner consent. Paid Gemini tiers are outside the no-card/free-only constraint.
@@ -180,7 +180,7 @@ These are published allowances, not a promise of unlimited production capacity. 
 | Service | Current relevant free allowance / constraint | ReelForge decision |
 |---|---|---|
 | Cloudflare Workers Free | 100,000 requests/day; 10 ms CPU per request; 128 MB memory; 50 subrequests/request | Keep Worker endpoints lightweight. Network wait time is not CPU time. |
-| Cloudflare Worker request body | 100 MB on Free | Do not proxy video uploads through the Worker. |
+| Cloudflare Workflows Free (not selected) | 10 ms CPU per step; unlimited wall-clock duration per step; 100,000 executions/day shared with Workers; 100 concurrent instances; 3-day state/log retention | Technically viable for lightweight orchestration, but omitted to avoid a second orchestrator. |\n| Cloudflare Worker request body | 100 MB on Free | Do not proxy video uploads through the Worker. |
 | Cloudflare Workers AI | 10,000 Neurons/day shared across Workers AI models; resets daily at 00:00 UTC | Stop or defer when exhausted. |
 | Whisper large-v3-turbo | 46.63 Neurons per audio minute at the published rate | Theoretical allowance is about 214 audio minutes/day if all daily Neurons are used for Whisper. Actual usable amount may be lower if other models consume Neurons. |
 | Neon Free | 100 CU-hours/project/month; 1 GB Postgres storage/project; 5 GB Object Storage/project; 5 GB public network transfer/project/month; scale-to-zero after 5 minutes | Prototype and low-volume personal use only. Stop/defer when limits are reached; no paid upgrade. |
@@ -308,7 +308,7 @@ Therefore, **Phase 1 is not complete in the current repository state**. The next
 
 ## 12. Official documentation reviewed
 
-- Cloudflare Workers limits: https://developers.cloudflare.com/workers/platform/limits/
+- Cloudflare Workers limits: https://developers.cloudflare.com/workers/platform/limits/\n- Cloudflare Workflows limits: https://developers.cloudflare.com/workflows/reference/limits/
 - Cloudflare Workers AI pricing: https://developers.cloudflare.com/workers-ai/platform/pricing/
 - Cloudflare Whisper large-v3-turbo model: https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/
 - Cloudflare Workers Static Assets: https://developers.cloudflare.com/workers/static-assets/
