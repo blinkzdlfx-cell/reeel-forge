@@ -46,13 +46,16 @@ jobs:
           claim="$(post_signed "/api/internal/jobs/claim" "{\"job_id\":\"$JOB_ID\"}")"
           attempt="$(printf '%s' "$claim" | jq -r '.job.attempt')"
           payload="$(printf '%s' "$claim" | jq -c '.job.payload')"
+          checkpoint="$(printf '%s' "$claim" | jq -r '.job.last_checkpoint.last_stage // ""')"
           if [[ "$(printf '%s' "$payload" | jq -r '.simulate_failure // false')" == "true" && "$attempt" == "1" ]]; then
             post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"failed\",\"stage\":\"intentional_recovery_test\",\"error_code\":\"simulated_failure\"}"
             exit 0
           fi
           for stage in preparing checkpoint_verified runner_healthy; do
+            [[ "$checkpoint" == "$stage" ]] && continue
+            case "$stage" in preparing) progress=25 ;; checkpoint_verified) progress=60 ;; runner_healthy) progress=85 ;; esac
             sleep 5
-            result="$(post_signed "/api/internal/jobs/heartbeat" "{\"job_id\":\"$JOB_ID\",\"stage\":\"$stage\",\"progress\":35,\"checkpoint\":{\"last_stage\":\"$stage\",\"attempt\":$attempt}}")"
+            result="$(post_signed "/api/internal/jobs/heartbeat" "{\"job_id\":\"$JOB_ID\",\"stage\":\"$stage\",\"progress\":$progress,\"checkpoint\":{\"last_stage\":\"$stage\",\"attempt\":$attempt}}")"
             if [[ "$(printf '%s' "$result" | jq -r '.cancel_requested // false')" == "true" ]]; then
               post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"cancelled\",\"stage\":\"cancelled_by_owner\"}"
               exit 0
