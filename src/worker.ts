@@ -117,7 +117,7 @@ async function route(request:Request,env:Env) {
       const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
         select id,'claimed','claim_received','{}'::jsonb,${eventId} from jobs where id=${jobId}::uuid and status='queued'
-        on conflict(callback_id) do nothing returning job_id
+        on conflict(callback_id) where callback_id is not null do nothing returning job_id
       ), claimed as (
         update jobs set status='running',attempt=attempt+1,stage='claimed',claimed_at=now(),heartbeat_at=now(),updated_at=now()
         where id=${jobId}::uuid and status='queued' and attempt < ${MAX_ATTEMPTS} and exists(select 1 from accepted)
@@ -132,7 +132,7 @@ async function route(request:Request,env:Env) {
       const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
         values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}::int),${eventId})
-        on conflict(callback_id) do nothing returning id
+        on conflict(callback_id) where callback_id is not null do nothing returning id
       ), changed as (
         update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}::int),
           heartbeat_at=now(),updated_at=now(),last_checkpoint=case when ${checkpoint}::text is null then last_checkpoint else ${checkpoint}::jsonb end
@@ -149,7 +149,7 @@ async function route(request:Request,env:Env) {
       const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
         values(${jobId}::uuid,${finalStatus},${stage},jsonb_build_object('error_code',${errorCode}),${eventId})
-        on conflict(callback_id) do nothing returning id
+        on conflict(callback_id) where callback_id is not null do nothing returning id
       ), changed as (
         update jobs set status=${finalStatus},stage=${stage},progress=case when ${finalStatus}='succeeded' then 100 else progress end,
           error_code=${errorCode},completed_at=now(),heartbeat_at=now(),updated_at=now()
