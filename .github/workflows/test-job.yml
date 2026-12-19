@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           post_signed() {
             local path="$1" body="$2" event_id timestamp signature
-            event_id="$(cat /proc/sys/kernel/random/uuid)"
+            event_id="\${3:-$(cat /proc/sys/kernel/random/uuid)}"
             timestamp="$(date +%s)"
             signature="$(printf '%s' "$timestamp.$event_id.$body" | openssl dgst -sha256 -hmac "$CALLBACK_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
             curl --silent --show-error --fail-with-body \
@@ -55,7 +55,13 @@ jobs:
             [[ "$checkpoint" == "$stage" ]] && continue
             case "$stage" in preparing) progress=25 ;; checkpoint_verified) progress=60 ;; runner_healthy) progress=85 ;; esac
             sleep 5
-            result="$(post_signed "/api/internal/jobs/heartbeat" "{\"job_id\":\"$JOB_ID\",\"stage\":\"$stage\",\"progress\":$progress,\"checkpoint\":{\"last_stage\":\"$stage\",\"attempt\":$attempt}}")"
+            heartbeat_body="{\\"job_id\\":\\"$JOB_ID\\",\\"stage\\":\\"$stage\\",\\"progress\\":$progress,\\"checkpoint\\":{\\"last_stage\\":\\"$stage\\",\\"attempt\\":$attempt}}"
+            event_id="$(cat /proc/sys/kernel/random/uuid)"
+            result="$(post_signed "/api/internal/jobs/heartbeat" "$heartbeat_body" "$event_id")"
+            if [[ "$stage" == "preparing" ]]; then
+              replay="$(post_signed "/api/internal/jobs/heartbeat" "$heartbeat_body" "$event_id")"
+              [[ "$(printf '%s' "$replay" | jq -r '.duplicate // false')" == "true" ]] || { echo "Callback replay was not rejected idempotently"; exit 1; }
+            fi
             if [[ "$(printf '%s' "$result" | jq -r '.cancel_requested // false')" == "true" ]]; then
               post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"cancelled\",\"stage\":\"cancelled_by_owner\"}"
               exit 0
