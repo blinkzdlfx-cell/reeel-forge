@@ -12,7 +12,7 @@ The single source of truth for product behavior, architecture, free-tier constra
 
 ## Current status
 
-Phase 1 foundation is under implementation on the phase-1-foundation branch. The dashboard, owner-session API, Worker configuration, database migration, and CI workflow have been added. The deployed application and phone-based acceptance test are not yet verified.
+Phase 1 foundation is under implementation on the phase-1-foundation branch. The dashboard, owner-session API, Worker configuration, database migration, and CI workflow have been added. A temporary setup page is live at https://reelforge.blinkzdlfx.workers.dev while the production build connection and Worker secrets are configured. The app is not yet ready for sign-in or video work.
 
 ## Core architecture
 
