@@ -58,7 +58,7 @@ async function dispatchJob(jobId:string,token:string) {
 async function recordDispatchFailure(env:Env,jobId:string,status:number) {
   const sql=neon(env.DATABASE_URL);
   await sql`update jobs set status='failed',error_code='dispatch_failed',stage='dispatch_failed',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued'`;
-  await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${jobId}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${status}))`;
+  await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${jobId}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${status}::int))`;
 }
 async function sendJob(jobId:string,env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return false;
@@ -131,10 +131,10 @@ async function route(request:Request,env:Env) {
       const checkpoint=body.checkpoint&&typeof body.checkpoint==="object"?JSON.stringify(body.checkpoint):null;
       const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
-        values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}),${eventId})
+        values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}::int),${eventId})
         on conflict(callback_id) do nothing returning id
       ), changed as (
-        update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}),
+        update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}::int),
           heartbeat_at=now(),updated_at=now(),last_checkpoint=case when ${checkpoint}::text is null then last_checkpoint else ${checkpoint}::jsonb end
         where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
         returning cancel_requested_at
@@ -170,18 +170,28 @@ async function route(request:Request,env:Env) {
     }
     if(pathname==="/api/jobs/test"&&request.method==="POST"){
       const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
-      if(!env.GITHUB_DISPATCH_TOKEN)return json({error:"Job dispatch is not configured yet."},503);
+      if(!env.GITHUB_DISPATCH_TOKEN)return json({error:"Job dispatch is not configured yet.",diagnostic_stage:"github_dispatch_configuration"},503);
       let body:{mode?:string;idempotency_key?:string;simulate_failure?:boolean};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
       const mode=body.mode||"automatic";if(!["automatic","guided","manual"].includes(mode))return json({error:"Invalid job mode."},400);
       if(body.idempotency_key!==undefined&&(typeof body.idempotency_key!=="string"||body.idempotency_key.length<1||body.idempotency_key.length>128))return json({error:"Invalid idempotency key."},400);
-      const key=body.idempotency_key||crypto.randomUUID();const sql=neon(env.DATABASE_URL);
-      const rows=await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload,max_attempts)
-        values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test','simulate_failure',${body.simulate_failure===true}),${MAX_ATTEMPTS})
-        on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,attempt,created_at`;
-      let job=rows[0];if(!job){const existing=await sql`select id,product,job_type,status,mode,progress,stage,attempt,created_at from jobs where idempotency_key=${key} limit 1`;job=existing[0];if(!job)return json({error:"Unable to create job."},500);return json({job,reused:true})}
-      await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'created','queued',jsonb_build_object('source','owner_dashboard'))`;
-      if(!await sendJob(String(job.id),env))return json({error:"GitHub Actions could not be started. Check the repository dispatch token and workflow secrets."},502);
-      return json({job},202);
+      let diagnosticStage="database_job_insert";
+      try {
+        const key=body.idempotency_key||crypto.randomUUID();const sql=neon(env.DATABASE_URL);
+        const rows=await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload,max_attempts)
+          values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test','simulate_failure',${body.simulate_failure===true}::boolean),${MAX_ATTEMPTS})
+          on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,attempt,created_at`;
+        let job=rows[0];if(!job){diagnosticStage="database_idempotency_lookup";const existing=await sql`select id,product,job_type,status,mode,progress,stage,attempt,created_at from jobs where idempotency_key=${key} limit 1`;job=existing[0];if(!job)throw new Error("Job insert returned no row and no existing idempotent job was found.");return json({job,reused:true})}
+        diagnosticStage="database_job_event_insert";
+        await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'created','queued',jsonb_build_object('source','owner_dashboard'))`;
+        diagnosticStage="github_dispatch";
+        if(!await sendJob(String(job.id),env))return json({error:"GitHub Actions dispatch did not complete. Check the Worker error log for the dispatch result.",diagnostic_stage:diagnosticStage,job_id:job.id},502);
+        return json({job},202);
+      } catch(error) {
+        const detail=error instanceof Error?error.message:String(error);
+        logError("job_start_stage_failed",error,{diagnostic_stage:diagnosticStage});
+        const safeDetail=detail.replace(/(postgres(?:ql)?:\/\/)[^\s]+/gi,"[database connection details redacted]").slice(0,400);
+        return json({error:"Job start failed.",diagnostic_stage:diagnosticStage,diagnostic_message:safeDetail},500);
+      }
     }
     const cancel=pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/cancel$/i);
     if(cancel&&request.method==="POST"){
