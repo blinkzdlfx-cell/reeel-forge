@@ -1,4 +1,4 @@
-name: ReelForge foundation job
+name: ReelForge durable foundation job
 on:
   workflow_dispatch:
     inputs:
@@ -8,14 +8,13 @@ on:
         type: string
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: reelforge-job-${{ inputs.job_id }}
   cancel-in-progress: false
 jobs:
   foundation-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Validate configuration
         env:
@@ -27,7 +26,7 @@ jobs:
           test -n "$WORKER_URL" || { echo "Missing REELFORGE_WORKER_URL"; exit 1; }
           test -n "$CALLBACK_SECRET" || { echo "Missing REELFORGE_CALLBACK_SECRET"; exit 1; }
           [[ "$JOB_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "Invalid job ID"; exit 1; }
-      - name: Claim job and record completion
+      - name: Claim, checkpoint, heartbeat, and finish
         env:
           WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
           CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
@@ -35,18 +34,37 @@ jobs:
         run: |
           set -euo pipefail
           post_signed() {
-            local path="$1"
-            local body="$2"
-            local timestamp
-            local signature
+            local path="$1" body="$2" event_id timestamp signature
+            event_id="${3:-$(cat /proc/sys/kernel/random/uuid)}"
             timestamp="$(date +%s)"
-            signature="$(printf '%s' "$timestamp.$body" | openssl dgst -sha256 -hmac "$CALLBACK_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+            signature="$(printf '%s' "$timestamp.$event_id.$body" | openssl dgst -sha256 -hmac "$CALLBACK_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
             curl --silent --show-error --fail-with-body \
-              -H "content-type: application/json" \
-              -H "x-rf-timestamp: $timestamp" \
-              -H "x-rf-signature: $signature" \
+              -H "content-type: application/json" -H "x-rf-timestamp: $timestamp" \
+              -H "x-rf-event-id: $event_id" -H "x-rf-signature: $signature" \
               --data "$body" "$WORKER_URL$path"
           }
-          post_signed "/api/internal/jobs/claim" "{\"job_id\":\"$JOB_ID\"}"
-          post_signed "/api/internal/jobs/progress" "{\"job_id\":\"$JOB_ID\",\"status\":\"running\",\"stage\":\"runner_verified\",\"progress\":75}"
-          post_signed "/api/internal/jobs/progress" "{\"job_id\":\"$JOB_ID\",\"status\":\"succeeded\",\"stage\":\"complete\",\"progress\":100}"
+          claim="$(post_signed "/api/internal/jobs/claim" "{\"job_id\":\"$JOB_ID\"}")"
+          attempt="$(printf '%s' "$claim" | jq -r '.job.attempt')"
+          payload="$(printf '%s' "$claim" | jq -c '.job.payload')"
+          checkpoint="$(printf '%s' "$claim" | jq -r '.job.last_checkpoint.last_stage // ""')"
+          if [[ "$(printf '%s' "$payload" | jq -r '.simulate_failure // false')" == "true" && "$attempt" == "1" ]]; then
+            post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"failed\",\"stage\":\"intentional_recovery_test\",\"error_code\":\"simulated_failure\"}"
+            exit 0
+          fi
+          for stage in preparing checkpoint_verified runner_healthy; do
+            [[ "$checkpoint" == "$stage" ]] && continue
+            case "$stage" in preparing) progress=25 ;; checkpoint_verified) progress=60 ;; runner_healthy) progress=85 ;; esac
+            sleep 5
+            heartbeat_body="$(jq -cn --arg job_id "$JOB_ID" --arg stage "$stage" --argjson progress "$progress" --argjson attempt "$attempt" '{job_id:$job_id,stage:$stage,progress:$progress,checkpoint:{last_stage:$stage,attempt:$attempt}}')"
+            event_id="$(cat /proc/sys/kernel/random/uuid)"
+            result="$(post_signed "/api/internal/jobs/heartbeat" "$heartbeat_body" "$event_id")"
+            if [[ "$stage" == "preparing" ]]; then
+              replay="$(post_signed "/api/internal/jobs/heartbeat" "$heartbeat_body" "$event_id")"
+              [[ "$(printf '%s' "$replay" | jq -r '.duplicate // false')" == "true" ]] || { echo "Callback replay was not rejected idempotently"; exit 1; }
+            fi
+            if [[ "$(printf '%s' "$result" | jq -r '.cancel_requested // false')" == "true" ]]; then
+              post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"cancelled\",\"stage\":\"cancelled_by_owner\"}"
+              exit 0
+            fi
+          done
+          post_signed "/api/internal/jobs/finish" "{\"job_id\":\"$JOB_ID\",\"status\":\"succeeded\",\"stage\":\"complete\"}"

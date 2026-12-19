@@ -8,185 +8,210 @@ interface Env {
   JOB_CALLBACK_SECRET?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
-
 const COOKIE = "rf_session";
 const SESSION_SECONDS = 604800;
 const GITHUB_REPOSITORY = "blinkzdlfx-cell/reeel-forge";
+const MAX_ATTEMPTS = 3;
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store, no-cache, must-revalidate",
-      "x-content-type-options": "nosniff",
-      ...headers,
-    },
-  });
+  return new Response(JSON.stringify(data), { status, headers: {
+    "content-type": "application/json; charset=utf-8", "cache-control": "no-store, no-cache, must-revalidate",
+    "x-content-type-options": "nosniff", ...headers
+  }});
 }
-
 async function healthResponse(method: string, env: Env) {
-  let status = 200;
-  let payload: { ok: boolean; service: string; database: string };
-  try {
-    await neon(env.DATABASE_URL)`select 1 as ok`;
-    payload = { ok: true, service: "reelforge", database: "connected" };
-  } catch {
-    status = 503;
-    payload = { ok: false, service: "reelforge", database: "unavailable" };
-  }
-  const response = json(payload, status);
-  return method === "HEAD" ? new Response(null, { status, headers: response.headers }) : response;
+  let status = 200; let payload: {ok:boolean;service:string;database:string};
+  try { await neon(env.DATABASE_URL)`select 1 as ok`; payload={ok:true,service:"reelforge",database:"connected"}; }
+  catch { status=503; payload={ok:false,service:"reelforge",database:"unavailable"}; }
+  const response=json(payload,status); return method==="HEAD"?new Response(null,{status,headers:response.headers}):response;
 }
-
-function b64url(bytes: Uint8Array) {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+function b64url(bytes: Uint8Array) { let s=""; for(const b of bytes)s+=String.fromCharCode(b); return btoa(s).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_"); }
+function unb64(value:string) { const s=value.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((value.length+3)%4); return Uint8Array.from(atob(s),c=>c.charCodeAt(0)); }
+async function sign(secret:string,value:string) { const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]); return new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(value))); }
+async function sessionToken(secret:string) { const p=b64url(new TextEncoder().encode(JSON.stringify({exp:Math.floor(Date.now()/1000)+SESSION_SECONDS,v:1}))); return p+"."+b64url(await sign(secret,p)); }
+async function valid(request:Request,secret:string) {
+  const raw=request.headers.get("cookie")||""; const part=raw.split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="));
+  if(!part||!secret)return false; const [p,s,...rest]=decodeURIComponent(part.slice(COOKIE.length+1)).split(".");
+  if(!p||!s||rest.length)return false;
+  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  if(!await crypto.subtle.verify("HMAC",key,unb64(s),new TextEncoder().encode(p)))return false;
+  try{return JSON.parse(new TextDecoder().decode(unb64(p))).exp>Math.floor(Date.now()/1000)}catch{return false}
 }
-function unb64(value: string) {
-  const s = value.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((value.length + 3) % 4);
-  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function setCookie(value:string,age:number){return COOKIE+"="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+age}
+async function verifyInternal(request:Request,raw:string,secret:string) {
+  if(!secret)return false; const timestamp=request.headers.get("x-rf-timestamp")||"";
+  const signature=request.headers.get("x-rf-signature")||""; const eventId=request.headers.get("x-rf-event-id")||"";
+  if(!/^\d{10}$/.test(timestamp)||Math.abs(Math.floor(Date.now()/1000)-Number(timestamp))>300||! /^[0-9a-f-]{36}$/i.test(eventId))return false;
+  try{const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);return await crypto.subtle.verify("HMAC",key,unb64(signature),new TextEncoder().encode(timestamp+"."+eventId+"."+raw))}catch{return false}
 }
-async function sign(secret: string, value: string) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
-}
-async function sessionToken(secret: string) {
-  const p = b64url(new TextEncoder().encode(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS, v: 1 })));
-  return p + "." + b64url(await sign(secret, p));
-}
-async function valid(request: Request, secret: string) {
-  const raw = request.headers.get("cookie") || "";
-  const part = raw.split(";").map(x => x.trim()).find(x => x.startsWith(COOKIE + "="));
-  if (!part || !secret) return false;
-  const [p, s, ...rest] = decodeURIComponent(part.slice(COOKIE.length + 1)).split(".");
-  if (!p || !s || rest.length) return false;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-  if (!await crypto.subtle.verify("HMAC", key, unb64(s), new TextEncoder().encode(p))) return false;
-  try { return JSON.parse(new TextDecoder().decode(unb64(p))).exp > Math.floor(Date.now() / 1000); } catch { return false; }
-}
-function setCookie(value: string, age: number) {
-  return COOKIE + "=" + value + "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=" + age;
-}
-async function verifyInternal(request: Request, raw: string, secret: string) {
-  if (!secret) return false;
-  const timestamp = request.headers.get("x-rf-timestamp") || "";
-  const signature = request.headers.get("x-rf-signature") || "";
-  if (!/^\d{10}$/.test(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
-  try {
-    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    return await crypto.subtle.verify("HMAC", key, unb64(signature), new TextEncoder().encode(timestamp + "." + raw));
-  } catch { return false; }
-}
-async function dispatchTestJob(jobId: string, token: string) {
-  return fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/test-job.yml/dispatches`, {
-    method: "POST",
-    headers: {
-      authorization: "Bearer " + token,
-      accept: "application/vnd.github+json",
-      "content-type": "application/json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "ReelForge",
-    },
-    body: JSON.stringify({ ref: "main", inputs: { job_id: jobId } }),
+async function dispatchJob(jobId:string,token:string) {
+  return fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/test-job.yml/dispatches`,{
+    method:"POST",headers:{authorization:"Bearer "+token,accept:"application/vnd.github+json","content-type":"application/json","x-github-api-version":"2022-11-28","user-agent":"ReelForge"},
+    body:JSON.stringify({ref:"main",inputs:{job_id:jobId}})
   });
 }
-async function route(request: Request, env: Env) {
-  const url = new URL(request.url);
-  const pathname = url.pathname.replace(/\/+$/, "") || "/";
-  if ((pathname === "/api/health" || pathname === "/health") && (request.method === "GET" || request.method === "HEAD")) {
-    return healthResponse(request.method, env);
+async function recordDispatchFailure(env:Env,jobId:string,status:number) {
+  const sql=neon(env.DATABASE_URL);
+  await sql`update jobs set status='failed',error_code='dispatch_failed',stage='dispatch_failed',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued'`;
+  await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${jobId}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${status}))`;
+}
+async function sendJob(jobId:string,env:Env) {
+  if(!env.GITHUB_DISPATCH_TOKEN)return false;
+  const sql=neon(env.DATABASE_URL);
+  const reserved=await sql`update jobs set dispatch_attempts=dispatch_attempts+1,updated_at=now() where id=${jobId}::uuid and status='queued' and dispatch_attempts < 5 returning id`;
+  if(!reserved.length){
+    await sql`update jobs set status='failed',error_code='dispatch_attempts_exhausted',stage='dispatch_attempts_exhausted',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued' and dispatch_attempts >= 5`;
+    return false;
   }
-  if (pathname === "/api/login" && request.method === "POST") {
-    const origin = request.headers.get("origin");
-    if (origin && origin !== url.origin) return json({ error: "Invalid request origin." }, 403);
-    let body: { password?: string };
-    try { body = await request.json() as { password?: string }; } catch { return json({ error: "Invalid request." }, 400); }
-    if (!env.OWNER_PASSWORD || !env.SESSION_SECRET) return json({ error: "Owner sign-in has not been configured yet." }, 503);
-    const encoder = new TextEncoder();
-    const supplied = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(body.password || "")));
-    const expected = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(env.OWNER_PASSWORD)));
-    let mismatch = 0;
-    for (let i = 0; i < supplied.length; i++) mismatch |= supplied[i] ^ expected[i];
-    if (mismatch !== 0) return json({ error: "Incorrect password." }, 401);
-    return json({ authenticated: true }, 200, { "set-cookie": setCookie(await sessionToken(env.SESSION_SECRET), SESSION_SECONDS) });
+  try{const response=await dispatchJob(jobId,env.GITHUB_DISPATCH_TOKEN);if(response.ok)return true;await recordDispatchFailure(env,jobId,response.status);return false}
+  catch{await recordDispatchFailure(env,jobId,503);return false}
+}
+async function recoverJobs(env:Env) {
+  if(!env.GITHUB_DISPATCH_TOKEN)return;
+  const sql=neon(env.DATABASE_URL);
+  const stale=await sql`update jobs set status=case when cancel_requested_at is not null then 'cancelled' when attempt < ${MAX_ATTEMPTS} then 'queued' else 'failed' end,
+    error_code=case when cancel_requested_at is not null then null when attempt < ${MAX_ATTEMPTS} then null else 'attempts_exhausted' end,
+    stage=case when cancel_requested_at is not null then 'cancelled_after_lease_expiry' when attempt < ${MAX_ATTEMPTS} then 'requeued_after_lease_expiry' else 'timed_out' end,
+    completed_at=case when cancel_requested_at is not null or attempt >= ${MAX_ATTEMPTS} then now() else null end,
+    heartbeat_at=null,updated_at=now()
+    where status='running' and (heartbeat_at is null or heartbeat_at < now()-interval '3 minutes')
+    returning id,status,attempt,last_checkpoint`;
+  for(const job of stale){
+    await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,${job.status==='queued'?'recovered':job.status==='cancelled'?'cancelled':'timed_out'},${job.status==='queued'?'requeued_after_lease_expiry':job.status==='cancelled'?'cancelled_after_lease_expiry':'timed_out'},jsonb_build_object('attempt',${job.attempt},'checkpoint',${job.last_checkpoint}))`;
+    if(job.status==='queued')await sendJob(String(job.id),env);
   }
-  if (pathname === "/api/logout" && request.method === "POST") return json({ authenticated: false }, 200, { "set-cookie": setCookie("", 0) });
-  if (pathname === "/api/session" && request.method === "GET") return json({ authenticated: await valid(request, env.SESSION_SECRET || "") });
+  const retryable=await sql`update jobs set status='queued',error_code=null,completed_at=null,heartbeat_at=null,stage='automatic_retry_queued',updated_at=now()
+    where status='failed' and error_code in ('simulated_failure','runner_timeout','lease_expired') and attempt < max_attempts and updated_at < now()-interval '1 minute'
+    returning id,attempt`;
+  for(const job of retryable){await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'automatic_retry','automatic_retry_queued',jsonb_build_object('attempt',${job.attempt}))`;await sendJob(String(job.id),env)}
+  const stranded=await sql`select id from jobs where status='queued' and updated_at < now()-interval '3 minutes' order by created_at limit 10`;
+  for(const job of stranded)await sendJob(String(job.id),env);
+}
+async function route(request:Request,env:Env) {
+  const url=new URL(request.url); const pathname=url.pathname.replace(/\/+$/,"")||"/";
+  if((pathname==="/api/health"||pathname==="/health")&&(request.method==="GET"||request.method==="HEAD"))return healthResponse(request.method,env);
+  if(pathname==="/api/login"&&request.method==="POST"){
+    const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
+    let body:{password?:string};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+    if(!env.OWNER_PASSWORD||!env.SESSION_SECRET)return json({error:"Owner sign-in has not been configured yet."},503);
+    const enc=new TextEncoder();const supplied=new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(body.password||"")));const expected=new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(env.OWNER_PASSWORD)));
+    let mismatch=0;for(let i=0;i<supplied.length;i++)mismatch|=supplied[i]^expected[i];if(mismatch!==0)return json({error:"Incorrect password."},401);
+    return json({authenticated:true},200,{"set-cookie":setCookie(await sessionToken(env.SESSION_SECRET),SESSION_SECONDS)});
+  }
+  if(pathname==="/api/logout"&&request.method==="POST")return json({authenticated:false},200,{"set-cookie":setCookie("",0)});
+  if(pathname==="/api/session"&&request.method==="GET")return json({authenticated:await valid(request,env.SESSION_SECRET||"")});
 
-  // Signed, short-lived callbacks are reserved for the GitHub Actions runner.
-  if (pathname === "/api/internal/jobs/claim" && request.method === "POST") {
-    const raw = await request.text();
-    if (!await verifyInternal(request, raw, env.JOB_CALLBACK_SECRET || "")) return json({ error: "Invalid callback signature." }, 401);
-    let body: { job_id?: string };
-    try { body = JSON.parse(raw) as { job_id?: string }; } catch { return json({ error: "Invalid request." }, 400); }
-    if (!body.job_id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.job_id)) return json({ error: "Invalid job ID." }, 400);
-    const sql = neon(env.DATABASE_URL);
-    const rows = await sql`update jobs set status='running', attempt=attempt+1, stage='claimed', claimed_at=now(), heartbeat_at=now(), updated_at=now() where id=${body.job_id}::uuid and status='queued' returning id, product, job_type, mode, payload, attempt`;
-    if (!rows.length) return json({ error: "Job is not queued or has already been claimed." }, 409);
-    await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${body.job_id}::uuid,'claimed','claimed',jsonb_build_object('attempt',${rows[0].attempt}))`;
-    return json({ job: rows[0] });
-  }
-  if (pathname === "/api/internal/jobs/progress" && request.method === "POST") {
-    const raw = await request.text();
-    if (!await verifyInternal(request, raw, env.JOB_CALLBACK_SECRET || "")) return json({ error: "Invalid callback signature." }, 401);
-    let body: { job_id?: string; status?: string; stage?: string; progress?: number; error_code?: string };
-    try { body = JSON.parse(raw) as typeof body; } catch { return json({ error: "Invalid request." }, 400); }
-    if (!body.job_id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.job_id) || !["running","succeeded","failed"].includes(body.status || "") ||
-        !Number.isInteger(body.progress) || (body.progress as number) < 0 || (body.progress as number) > 100 ||
-        typeof body.stage !== "string" || body.stage.length > 80) return json({ error: "Invalid job update." }, 400);
-    const sql = neon(env.DATABASE_URL);
-    const rows = await sql`update jobs set status=${body.status}, stage=${body.stage}, progress=${body.progress}, error_code=${body.status === "failed" ? (body.error_code || "processing_failed") : null}, heartbeat_at=now(), completed_at=case when ${body.status} in ('succeeded','failed') then now() else completed_at end, updated_at=now() where id=${body.job_id}::uuid and status='running' returning id`;
-    if (!rows.length) return json({ error: "Job is not running." }, 409);
-    await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${body.job_id}::uuid,${body.status},${body.stage},jsonb_build_object('progress',${body.progress}))`;
-    return json({ updated: true });
+  const internal=pathname.startsWith("/api/internal/jobs/");
+  if(internal&&request.method==="POST"){
+    const raw=await request.text();if(!await verifyInternal(request,raw,env.JOB_CALLBACK_SECRET||""))return json({error:"Invalid or expired callback signature."},401);
+    const eventId=request.headers.get("x-rf-event-id")!;let body:Record<string,unknown>;
+    try{body=JSON.parse(raw) as Record<string,unknown>}catch{return json({error:"Invalid request."},400)}
+    const jobId=String(body.job_id||"");if(!/^[0-9a-f-]{36}$/i.test(jobId))return json({error:"Invalid job ID."},400);
+    const sql=neon(env.DATABASE_URL);
+    if(pathname==="/api/internal/jobs/claim"){
+      const rows=await sql`with accepted as (
+        insert into job_events(job_id,event_type,stage,safe_details,callback_id)
+        select id,'claimed','claim_received','{}'::jsonb,${eventId} from jobs where id=${jobId}::uuid and status='queued'
+        on conflict(callback_id) do nothing returning job_id
+      ), claimed as (
+        update jobs set status='running',attempt=attempt+1,stage='claimed',claimed_at=now(),heartbeat_at=now(),updated_at=now()
+        where id=${jobId}::uuid and status='queued' and attempt < ${MAX_ATTEMPTS} and exists(select 1 from accepted)
+        returning id,product,job_type,mode,payload,attempt,last_checkpoint,cancel_requested_at
+      ) select * from claimed`;
+      if(!rows.length)return json({error:"Job is not queued, was already claimed, or this callback was already used."},409);
+      return json({job:rows[0]});
+    }
+    if(pathname==="/api/internal/jobs/heartbeat"){
+      if(typeof body.stage!=="string"||body.stage.length>80||!Number.isInteger(body.progress)||Number(body.progress)<0||Number(body.progress)>99)return json({error:"Invalid heartbeat."},400);
+      const checkpoint=body.checkpoint&&typeof body.checkpoint==="object"?JSON.stringify(body.checkpoint):null;
+      const rows=await sql`with accepted as (
+        insert into job_events(job_id,event_type,stage,safe_details,callback_id)
+        values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}),${eventId})
+        on conflict(callback_id) do nothing returning id
+      ), changed as (
+        update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}),
+          heartbeat_at=now(),updated_at=now(),last_checkpoint=case when ${checkpoint}::text is null then last_checkpoint else ${checkpoint}::jsonb end
+        where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
+        returning cancel_requested_at
+      ) select cancel_requested_at from changed`;
+      if(!rows.length){const dup=await sql`select id from job_events where callback_id=${eventId} limit 1`;if(dup.length)return json({accepted:true,duplicate:true,cancel_requested:false});return json({error:"Job is not running or callback was already consumed."},409)}
+      return json({accepted:true,cancel_requested:Boolean(rows[0].cancel_requested_at)});
+    }
+    if(pathname==="/api/internal/jobs/finish"){
+      const finalStatus=body.status;if(finalStatus!=="succeeded"&&finalStatus!=="failed"&&finalStatus!=="cancelled")return json({error:"Invalid final status."},400);
+      const stage=typeof body.stage==="string"?body.stage.slice(0,80):String(finalStatus);
+      const errorCode=finalStatus==="failed"?(typeof body.error_code==="string"?body.error_code.slice(0,80):"processing_failed"):null;
+      const rows=await sql`with accepted as (
+        insert into job_events(job_id,event_type,stage,safe_details,callback_id)
+        values(${jobId}::uuid,${finalStatus},${stage},jsonb_build_object('error_code',${errorCode}),${eventId})
+        on conflict(callback_id) do nothing returning id
+      ), changed as (
+        update jobs set status=${finalStatus},stage=${stage},progress=case when ${finalStatus}='succeeded' then 100 else progress end,
+          error_code=${errorCode},completed_at=now(),heartbeat_at=now(),updated_at=now()
+        where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
+        returning id
+      ) select id from changed`;
+      if(!rows.length){const dup=await sql`select id from job_events where callback_id=${eventId} limit 1`;if(dup.length)return json({accepted:true,duplicate:true});return json({error:"Job is not running or callback was already consumed."},409)}
+      return json({accepted:true});
+    }
+    return json({error:"Unknown internal endpoint."},404);
   }
 
-  if (pathname.startsWith("/api/")) {
-    if (!await valid(request, env.SESSION_SECRET || "")) return json({ error: "Authentication required." }, 401);
-    if (pathname === "/api/jobs/test" && request.method === "POST") {
-      const origin = request.headers.get("origin");
-      if (origin && origin !== url.origin) return json({ error: "Invalid request origin." }, 403);
-      if (!env.GITHUB_DISPATCH_TOKEN) return json({ error: "Job dispatch is not configured yet." }, 503);
-      let body: { mode?: string; idempotency_key?: string };
-      try { body = await request.json() as typeof body; } catch { return json({ error: "Invalid request." }, 400); }
-      if (!body || typeof body !== "object") return json({ error: "Invalid request." }, 400);
-      const mode = body.mode || "automatic";
-      if (body.idempotency_key !== undefined && (typeof body.idempotency_key !== "string" || body.idempotency_key.length < 1 || body.idempotency_key.length > 128)) return json({ error: "Invalid idempotency key." }, 400);
-      const key = body.idempotency_key || crypto.randomUUID();
-      if (!["automatic","guided","manual"].includes(mode)) return json({ error: "Invalid job options." }, 400);
-      const sql = neon(env.DATABASE_URL);
-      const rows = await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload) values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test')) on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,created_at`;
-      let job = rows[0];
-      if (!job) {
-        const existing = await sql`select id,product,job_type,status,mode,progress,stage,created_at from jobs where idempotency_key=${key} limit 1`;
-        job = existing[0];
-        if (!job) return json({ error: "Unable to create job." }, 500);
-        return json({ job, reused: true });
-      }
+  if(pathname.startsWith("/api/")){
+    if(!await valid(request,env.SESSION_SECRET||""))return json({error:"Authentication required."},401);
+    if(pathname==="/api/jobs"&&request.method==="GET"){
+      const rows=await neon(env.DATABASE_URL)`select id,product,job_type,status,mode,stage,progress,attempt,error_code,created_at,updated_at,completed_at,cancel_requested_at,last_checkpoint from jobs order by created_at desc limit 30`;
+      return json({jobs:rows});
+    }
+    if(pathname==="/api/jobs/test"&&request.method==="POST"){
+      const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
+      if(!env.GITHUB_DISPATCH_TOKEN)return json({error:"Job dispatch is not configured yet."},503);
+      let body:{mode?:string;idempotency_key?:string;simulate_failure?:boolean};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+      const mode=body.mode||"automatic";if(!["automatic","guided","manual"].includes(mode))return json({error:"Invalid job mode."},400);
+      if(body.idempotency_key!==undefined&&(typeof body.idempotency_key!=="string"||body.idempotency_key.length<1||body.idempotency_key.length>128))return json({error:"Invalid idempotency key."},400);
+      const key=body.idempotency_key||crypto.randomUUID();const sql=neon(env.DATABASE_URL);
+      const rows=await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload,max_attempts)
+        values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test','simulate_failure',${body.simulate_failure===true}),${MAX_ATTEMPTS})
+        on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,attempt,created_at`;
+      let job=rows[0];if(!job){const existing=await sql`select id,product,job_type,status,mode,progress,stage,attempt,created_at from jobs where idempotency_key=${key} limit 1`;job=existing[0];if(!job)return json({error:"Unable to create job."},500);return json({job,reused:true})}
       await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'created','queued',jsonb_build_object('source','owner_dashboard'))`;
-      let dispatched: Response;
-      try { dispatched = await dispatchTestJob(String(job.id), env.GITHUB_DISPATCH_TOKEN); }
-      catch { dispatched = new Response(null, { status: 503 }); }
-      if (!dispatched.ok) {
-        await sql`update jobs set status='failed',error_code='dispatch_failed',stage='dispatch_failed',completed_at=now(),updated_at=now() where id=${job.id}::uuid and status='queued'`;
-        await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${dispatched.status}))`;
-        return json({ error: "GitHub Actions could not be started. Check the dispatch token permissions and repository workflow." }, 502);
-      }
-      return json({ job }, 202);
+      if(!await sendJob(String(job.id),env))return json({error:"GitHub Actions could not be started. Check the repository dispatch token and workflow secrets."},502);
+      return json({job},202);
     }
-    const jobMatch = pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/i);
-    if (jobMatch && request.method === "GET") {
-      const rows = await neon(env.DATABASE_URL)`select id,product,job_type,status,mode,stage,progress,attempt,error_code,created_at,updated_at,completed_at from jobs where id=${jobMatch[1]}::uuid limit 1`;
-      return rows.length ? json({ job: rows[0] }) : json({ error: "Job not found." }, 404);
+    const cancel=pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/cancel$/i);
+    if(cancel&&request.method==="POST"){
+      const sql=neon(env.DATABASE_URL);const rows=await sql`update jobs set status=case when status='queued' then 'cancelled' else status end,
+        cancel_requested_at=now(),completed_at=case when status='queued' then now() else completed_at end,
+        stage=case when status='queued' then 'cancelled' else 'cancellation_requested' end,updated_at=now()
+        where id=${cancel[1]}::uuid and status in ('queued','running') returning id,status`;
+      if(!rows.length)return json({error:"This job can no longer be cancelled."},409);
+      await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${cancel[1]}::uuid,'cancellation_requested',${rows[0].status==='cancelled'?'cancelled':'cancellation_requested'},'{}'::jsonb)`;
+      return json({job:rows[0]});
     }
-    return json({ error: "Not found." }, 404);
+    const retry=pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/retry$/i);
+    if(retry&&request.method==="POST"){
+      const sql=neon(env.DATABASE_URL);const rows=await sql`update jobs set status='queued',error_code=null,completed_at=null,cancel_requested_at=null,heartbeat_at=null,stage='retry_queued',updated_at=now()
+        where id=${retry[1]}::uuid and status='failed' and attempt < max_attempts returning id`;
+      if(!rows.length)return json({error:"Only failed jobs with attempts remaining can be retried."},409);
+      await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${retry[1]}::uuid,'retry_queued','retry_queued',jsonb_build_object('source','owner_dashboard'))`;
+      if(!await sendJob(String(rows[0].id),env))return json({error:"Retry could not be dispatched."},502);
+      return json({queued:true});
+    }
+    const events=pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/events$/i);
+    if(events&&request.method==="GET"){
+      const rows=await neon(env.DATABASE_URL)`select id,event_type,stage,safe_details,created_at from job_events where job_id=${events[1]}::uuid order by created_at desc limit 100`;
+      return json({events:rows});
+    }
+    const jobMatch=pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/i);
+    if(jobMatch&&request.method==="GET"){
+      const rows=await neon(env.DATABASE_URL)`select id,product,job_type,status,mode,stage,progress,attempt,max_attempts,error_code,created_at,updated_at,completed_at,cancel_requested_at,last_checkpoint from jobs where id=${jobMatch[1]}::uuid limit 1`;
+      return rows.length?json({job:rows[0]}):json({error:"Job not found."},404);
+    }
+    return json({error:"Not found."},404);
   }
   return env.ASSETS.fetch(request);
 }
 export default {
-  async fetch(request: Request, env: Env) {
-    try { return await route(request, env); } catch { return json({ error: "Internal service error." }, 500); }
-  },
+  async fetch(request:Request,env:Env){try{return await route(request,env)}catch{return json({error:"Internal service error."},500)}},
+  async scheduled(_controller:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}){ctx.waitUntil(recoverJobs(env))}
 };
