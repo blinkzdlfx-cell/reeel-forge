@@ -8,15 +8,11 @@ ReelForge is a private, owner-operated web application with three distinct video
 
 ## Canonical documentation
 
-The single source of truth for product behavior, architecture, free-tier constraints, security, and build phases is:
-
-**[ReelForge Master Specification](docs/MASTER_SPEC.md)**
-
-Read that document before changing the architecture or implementing a feature. Older notes are superseded by it.
+The single source of truth for product behavior, architecture, free-tier constraints, security, and build phases is [docs/MASTER_SPEC.md](docs/MASTER_SPEC.md).
 
 ## Current status
 
-The project is being rebuilt phase by phase. Do not assume that a feature is implemented because it appears in the specification. The master specification records the repository audit and the actual implementation gates.
+Phase 1 foundation is under implementation on the phase-1-foundation branch. The dashboard, owner-session API, Worker configuration, database migration, and CI workflow have been added. A temporary setup page is live at https://reelforge.blinkzdlfx.workers.dev while the production build connection and Worker secrets are configured. The app is not yet ready for sign-in or video work.
 
 ## Core architecture
 
