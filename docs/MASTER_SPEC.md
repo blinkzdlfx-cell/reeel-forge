@@ -350,7 +350,7 @@ The durable job lifecycle has been implemented in the repository branch `feat/ph
 - Heartbeats, monotonic progress, durable JSON checkpoints, and runner resume from the last recorded stage.
 - Bounded attempts (three by default), manual retry, automatic recovery of stale running jobs, and automatic retry of the deliberately simulated transient test failure.
 - Owner cancellation: queued jobs are cancelled immediately; running jobs stop at the next heartbeat checkpoint. Recovery will not restart a job with a pending cancellation.
-- A five-minute production Worker Cron for stale leases and stranded queued-job recovery, with a hard cap of five dispatch attempts for a queued job.
+- A one-minute production Worker Cron for stale leases and stranded queued-job recovery, with a hard cap of five dispatch attempts for a queued job.
 - Job listing, status, progress, event history, cancel, and retry APIs.
 - A phone-friendly dashboard for creating normal and recovery-test jobs, monitoring status, viewing history, and invoking cancellation or retry.
 - The runner is intentionally a non-media foundation test. It does not claim to process WATCH, EDIT, or CREATE media.
