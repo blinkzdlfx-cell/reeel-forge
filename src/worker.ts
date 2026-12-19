@@ -74,7 +74,10 @@ async function verifyInternal(request: Request, raw: string, secret: string) {
   const timestamp = request.headers.get("x-rf-timestamp") || "";
   const signature = request.headers.get("x-rf-signature") || "";
   if (!/^\d{10}$/.test(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
-  try {\n    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);\n    return await crypto.subtle.verify("HMAC", key, unb64(signature), new TextEncoder().encode(timestamp + "." + raw));\n  } catch { return false; }
+  try {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    return await crypto.subtle.verify("HMAC", key, unb64(signature), new TextEncoder().encode(timestamp + "." + raw));
+  } catch { return false; }
 }
 async function dispatchTestJob(jobId: string, token: string) {
   return fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/test-job.yml/dispatches`, {
