@@ -74,7 +74,7 @@ async function verifyInternal(request: Request, raw: string, secret: string) {
   const timestamp = request.headers.get("x-rf-timestamp") || "";
   const signature = request.headers.get("x-rf-signature") || "";
   if (!/^\d{10}$/.test(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300) return false;
-  return b64url(await sign(secret, timestamp + "." + raw)) === signature;
+  try {\n    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);\n    return await crypto.subtle.verify("HMAC", key, unb64(signature), new TextEncoder().encode(timestamp + "." + raw));\n  } catch { return false; }
 }
 async function dispatchTestJob(jobId: string, token: string) {
   return fetch(`https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/test-job.yml/dispatches`, {
@@ -118,7 +118,7 @@ async function route(request: Request, env: Env) {
     if (!await verifyInternal(request, raw, env.JOB_CALLBACK_SECRET || "")) return json({ error: "Invalid callback signature." }, 401);
     let body: { job_id?: string };
     try { body = JSON.parse(raw) as { job_id?: string }; } catch { return json({ error: "Invalid request." }, 400); }
-    if (!body.job_id || !/^[0-9a-f-]{36}$/i.test(body.job_id)) return json({ error: "Invalid job ID." }, 400);
+    if (!body.job_id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.job_id)) return json({ error: "Invalid job ID." }, 400);
     const sql = neon(env.DATABASE_URL);
     const rows = await sql`update jobs set status='running', attempt=attempt+1, stage='claimed', claimed_at=now(), heartbeat_at=now(), updated_at=now() where id=${body.job_id}::uuid and status='queued' returning id, product, job_type, mode, payload, attempt`;
     if (!rows.length) return json({ error: "Job is not queued or has already been claimed." }, 409);
@@ -130,7 +130,7 @@ async function route(request: Request, env: Env) {
     if (!await verifyInternal(request, raw, env.JOB_CALLBACK_SECRET || "")) return json({ error: "Invalid callback signature." }, 401);
     let body: { job_id?: string; status?: string; stage?: string; progress?: number; error_code?: string };
     try { body = JSON.parse(raw) as typeof body; } catch { return json({ error: "Invalid request." }, 400); }
-    if (!body.job_id || !/^[0-9a-f-]{36}$/i.test(body.job_id) || !["running","succeeded","failed"].includes(body.status || "") ||
+    if (!body.job_id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.job_id) || !["running","succeeded","failed"].includes(body.status || "") ||
         !Number.isInteger(body.progress) || (body.progress as number) < 0 || (body.progress as number) > 100 ||
         typeof body.stage !== "string" || body.stage.length > 80) return json({ error: "Invalid job update." }, 400);
     const sql = neon(env.DATABASE_URL);
