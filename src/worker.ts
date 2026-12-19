@@ -57,6 +57,12 @@ async function recordDispatchFailure(env:Env,jobId:string,status:number) {
 }
 async function sendJob(jobId:string,env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return false;
+  const sql=neon(env.DATABASE_URL);
+  const reserved=await sql`update jobs set dispatch_attempts=dispatch_attempts+1,updated_at=now() where id=${jobId}::uuid and status='queued' and dispatch_attempts < 5 returning id`;
+  if(!reserved.length){
+    await sql`update jobs set status='failed',error_code='dispatch_attempts_exhausted',stage='dispatch_attempts_exhausted',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued' and dispatch_attempts >= 5`;
+    return false;
+  }
   try{const response=await dispatchJob(jobId,env.GITHUB_DISPATCH_TOKEN);if(response.ok)return true;await recordDispatchFailure(env,jobId,response.status);return false}
   catch{await recordDispatchFailure(env,jobId,503);return false}
 }
