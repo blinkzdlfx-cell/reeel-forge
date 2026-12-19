@@ -58,7 +58,7 @@ async function dispatchJob(jobId:string,token:string) {
 async function recordDispatchFailure(env:Env,jobId:string,status:number) {
   const sql=neon(env.DATABASE_URL);
   await sql`update jobs set status='failed',error_code='dispatch_failed',stage='dispatch_failed',completed_at=now(),updated_at=now() where id=${jobId}::uuid and status='queued'`;
-  await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${jobId}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${status}))`;
+  await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${jobId}::uuid,'failed','dispatch_failed',jsonb_build_object('reason','github_dispatch_rejected','http_status',${status}::int))`;
 }
 async function sendJob(jobId:string,env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return false;
@@ -131,10 +131,10 @@ async function route(request:Request,env:Env) {
       const checkpoint=body.checkpoint&&typeof body.checkpoint==="object"?JSON.stringify(body.checkpoint):null;
       const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
-        values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}),${eventId})
+        values(${jobId}::uuid,'heartbeat',${body.stage},jsonb_build_object('progress',${Number(body.progress)}::int),${eventId})
         on conflict(callback_id) do nothing returning id
       ), changed as (
-        update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}),
+        update jobs set stage=${body.stage},progress=greatest(progress,${Number(body.progress)}::int),
           heartbeat_at=now(),updated_at=now(),last_checkpoint=case when ${checkpoint}::text is null then last_checkpoint else ${checkpoint}::jsonb end
         where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
         returning cancel_requested_at
@@ -178,7 +178,7 @@ async function route(request:Request,env:Env) {
       try {
         const key=body.idempotency_key||crypto.randomUUID();const sql=neon(env.DATABASE_URL);
         const rows=await sql`insert into jobs(product,job_type,status,mode,idempotency_key,payload,max_attempts)
-          values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test','simulate_failure',${body.simulate_failure===true}),${MAX_ATTEMPTS})
+          values('CREATE','foundation_test','queued',${mode},${key},jsonb_build_object('kind','foundation_test','simulate_failure',${body.simulate_failure===true}::boolean),${MAX_ATTEMPTS})
           on conflict(idempotency_key) do nothing returning id,product,job_type,status,mode,progress,stage,attempt,created_at`;
         let job=rows[0];if(!job){diagnosticStage="database_idempotency_lookup";const existing=await sql`select id,product,job_type,status,mode,progress,stage,attempt,created_at from jobs where idempotency_key=${key} limit 1`;job=existing[0];if(!job)throw new Error("Job insert returned no row and no existing idempotent job was found.");return json({job,reused:true})}
         diagnosticStage="database_job_event_insert";
@@ -189,7 +189,7 @@ async function route(request:Request,env:Env) {
       } catch(error) {
         const detail=error instanceof Error?error.message:String(error);
         logError("job_start_stage_failed",error,{diagnostic_stage:diagnosticStage});
-        const safeDetail=detail.replace(/(postgres(?:ql)?:\\/\\/)[^\\s]+/gi,"[database connection details redacted]").slice(0,400);
+        const safeDetail=detail.replace(/(postgres(?:ql)?:\/\/)[^\s]+/gi,"[database connection details redacted]").slice(0,400);
         return json({error:"Job start failed.",diagnostic_stage:diagnosticStage,diagnostic_message:safeDetail},500);
       }
     }
