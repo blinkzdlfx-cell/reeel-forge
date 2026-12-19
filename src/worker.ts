@@ -58,22 +58,26 @@ async function recordDispatchFailure(env:Env,jobId:string,status:number) {
 async function sendJob(jobId:string,env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return false;
   try{const response=await dispatchJob(jobId,env.GITHUB_DISPATCH_TOKEN);if(response.ok)return true;await recordDispatchFailure(env,jobId,response.status);return false}
-  catch{await recordDispatchFailure(env,503);return false}
+  catch{await recordDispatchFailure(env,jobId,503);return false}
 }
 async function recoverJobs(env:Env) {
   if(!env.GITHUB_DISPATCH_TOKEN)return;
   const sql=neon(env.DATABASE_URL);
-  const stale=await sql`update jobs set status=case when attempt < ${MAX_ATTEMPTS} then 'queued' else 'failed' end,
-    error_code=case when attempt < ${MAX_ATTEMPTS} then null else 'attempts_exhausted' end,
-    stage=case when attempt < ${MAX_ATTEMPTS} then 'requeued_after_lease_expiry' else 'timed_out' end,
-    completed_at=case when attempt < ${MAX_ATTEMPTS} then null else now() end,
+  const stale=await sql`update jobs set status=case when cancel_requested_at is not null then 'cancelled' when attempt < ${MAX_ATTEMPTS} then 'queued' else 'failed' end,
+    error_code=case when cancel_requested_at is not null then null when attempt < ${MAX_ATTEMPTS} then null else 'attempts_exhausted' end,
+    stage=case when cancel_requested_at is not null then 'cancelled_after_lease_expiry' when attempt < ${MAX_ATTEMPTS} then 'requeued_after_lease_expiry' else 'timed_out' end,
+    completed_at=case when cancel_requested_at is not null or attempt >= ${MAX_ATTEMPTS} then now() else null end,
     heartbeat_at=null,updated_at=now()
     where status='running' and heartbeat_at < now()-interval '3 minutes'
     returning id,status,attempt,last_checkpoint`;
   for(const job of stale){
-    await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,${job.status==='queued'?'recovered':'timed_out'},${job.status==='queued'?'requeued_after_lease_expiry':'timed_out'},jsonb_build_object('attempt',${job.attempt},'checkpoint',${job.last_checkpoint}))`;
+    await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,${job.status==='queued'?'recovered':job.status==='cancelled'?'cancelled':'timed_out'},${job.status==='queued'?'requeued_after_lease_expiry':job.status==='cancelled'?'cancelled_after_lease_expiry':'timed_out'},jsonb_build_object('attempt',${job.attempt},'checkpoint',${job.last_checkpoint}))`;
     if(job.status==='queued')await sendJob(String(job.id),env);
   }
+  const retryable=await sql`update jobs set status='queued',error_code=null,completed_at=null,heartbeat_at=null,stage='automatic_retry_queued',updated_at=now()
+    where status='failed' and error_code in ('simulated_failure','runner_timeout','lease_expired') and attempt < max_attempts and updated_at < now()-interval '1 minute'
+    returning id,attempt`;
+  for(const job of retryable){await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'automatic_retry','automatic_retry_queued',jsonb_build_object('attempt',${job.attempt}))`;await sendJob(String(job.id),env)}
   const stranded=await sql`select id from jobs where status='queued' and updated_at < now()-interval '3 minutes' order by created_at limit 10`;
   for(const job of stranded)await sendJob(String(job.id),env);
 }
@@ -99,15 +103,15 @@ async function route(request:Request,env:Env) {
     const jobId=String(body.job_id||"");if(!/^[0-9a-f-]{36}$/i.test(jobId))return json({error:"Invalid job ID."},400);
     const sql=neon(env.DATABASE_URL);
     if(pathname==="/api/internal/jobs/claim"){
-      const rows=await sql`with claimed as (
-        update jobs set status='running',attempt=attempt+1,stage='claimed',claimed_at=now(),heartbeat_at=now(),updated_at=now()
-        where id=${jobId}::uuid and status='queued' and attempt < ${MAX_ATTEMPTS}
-        returning id,product,job_type,mode,payload,attempt,last_checkpoint,cancel_requested_at
-      ), event as (
+      const rows=await sql`with accepted as (
         insert into job_events(job_id,event_type,stage,safe_details,callback_id)
-        select id,'claimed','claimed',jsonb_build_object('attempt',attempt),${eventId} from claimed
-        on conflict(callback_id) do nothing returning id
-      ) select claimed.* from claimed join event on true`;
+        select id,'claimed','claim_received','{}'::jsonb,${eventId} from jobs where id=${jobId}::uuid and status='queued'
+        on conflict(callback_id) do nothing returning job_id
+      ), claimed as (
+        update jobs set status='running',attempt=attempt+1,stage='claimed',claimed_at=now(),heartbeat_at=now(),updated_at=now()
+        where id=${jobId}::uuid and status='queued' and attempt < ${MAX_ATTEMPTS} and exists(select 1 from accepted)
+        returning id,product,job_type,mode,payload,attempt,last_checkpoint,cancel_requested_at
+      ) select * from claimed`;
       if(!rows.length)return json({error:"Job is not queued, was already claimed, or this callback was already used."},409);
       return json({job:rows[0]});
     }
