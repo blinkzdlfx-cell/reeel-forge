@@ -146,7 +146,7 @@ async function route(request:Request,env:Env) {
       const finalStatus=body.status;if(finalStatus!=="succeeded"&&finalStatus!=="failed"&&finalStatus!=="cancelled")return json({error:"Invalid final status."},400);
       const stage=typeof body.stage==="string"?body.stage.slice(0,80):String(finalStatus);
       const errorCode=finalStatus==="failed"?(typeof body.error_code==="string"?body.error_code.slice(0,80):"processing_failed"):null;
-      let rows: {id:string}[];
+      let rows: Record<string, any>[];
       try {
         rows=await sql`with accepted as (
           insert into job_events(job_id,event_type,stage,safe_details,callback_id)
