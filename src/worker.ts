@@ -221,8 +221,9 @@ export default {
     const requestId=crypto.randomUUID();
     try {
       const response=await route(request,env);
-      response.headers.set("x-reelforge-request-id",requestId);
-      return response;
+      const headers=new Headers(response.headers);
+      headers.set("x-reelforge-request-id",requestId);
+      return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
     } catch(error) {
       const url=new URL(request.url);
       logError("unhandled_request_exception",error,{request_id:requestId,method:request.method,path:url.pathname});
