@@ -350,14 +350,14 @@ The durable job lifecycle has been implemented in the repository branch `feat/ph
 - Heartbeats, monotonic progress, durable JSON checkpoints, and runner resume from the last recorded stage.
 - Bounded attempts (three by default), manual retry, automatic recovery of stale running jobs, and automatic retry of the deliberately simulated transient test failure.
 - Owner cancellation: queued jobs are cancelled immediately; running jobs stop at the next heartbeat checkpoint. Recovery will not restart a job with a pending cancellation.
-- A five-minute production Worker Cron for stale leases and stranded queued-job recovery.
+- A five-minute production Worker Cron for stale leases and stranded queued-job recovery, with a hard cap of five dispatch attempts for a queued job.
 - Job listing, status, progress, event history, cancel, and retry APIs.
 - A phone-friendly dashboard for creating normal and recovery-test jobs, monitoring status, viewing history, and invoking cancellation or retry.
 - The runner is intentionally a non-media foundation test. It does not claim to process WATCH, EDIT, or CREATE media.
 
 ### Database changes applied to ReelForge
 
-On the dedicated ReelForge project `still-thunder-53391560`, default branch `br-dry-credit-bhu2zj6p`, database `reelforge`, migrations `0002_durable_jobs` and `0003_job_recovery_and_callback_deduplication` were applied and verified. The new columns, indexes, and migration records are present.
+On the dedicated ReelForge project `still-thunder-53391560`, default branch `br-dry-credit-bhu2zj6p`, database `reelforge`, migrations `0002_durable_jobs`, `0003_job_recovery_and_callback_deduplication`, and `0004_bounded_job_dispatch` were applied and verified. The new columns, indexes, and migration records are present.
 
 ### Still required before Phase 2 acceptance
 
