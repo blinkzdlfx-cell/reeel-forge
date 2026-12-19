@@ -86,7 +86,7 @@ async function recoverJobs(env:Env) {
     if(job.status==='queued')await sendJob(String(job.id),env);
   }
   const retryable=await sql`update jobs set status='queued',error_code=null,completed_at=null,heartbeat_at=null,stage='automatic_retry_queued',updated_at=now()
-    where status='failed' and error_code in ('simulated_failure','runner_timeout','lease_expired') and attempt < max_attempts and updated_at < now()-interval '30 seconds'
+    where status='failed' and error_code in ('simulated_failure','runner_timeout','lease_expired') and attempt < max_attempts and updated_at < now()-interval '15 seconds'
     returning id,attempt`;
   for(const job of retryable){await sql`insert into job_events(job_id,event_type,stage,safe_details) values(${job.id}::uuid,'automatic_retry','automatic_retry_queued',jsonb_build_object('attempt',${job.attempt}))`;await sendJob(String(job.id),env)}
   const stranded=await sql`select id from jobs where status='queued' and updated_at < now()-interval '3 minutes' order by created_at limit 10`;
