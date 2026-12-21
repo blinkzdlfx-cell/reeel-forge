@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
-type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
+type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};\ntype Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
 class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
 const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
   {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
@@ -40,7 +40,7 @@ export default function App(){
   const [simulateFailure,setSimulateFailure]=useState(false);
   const [events,setEvents]=useState<JobEvent[]>([]);
   const [eventsFor,setEventsFor]=useState<string|null>(null);
-  const [activityOpen,setActivityOpen]=useState(false);
+  const [activityOpen,setActivityOpen]=useState(false);\n  const [selectedFile,setSelectedFile]=useState<File|null>(null);\n  const [uploadBusy,setUploadBusy]=useState(false);\n  const [uploadError,setUploadError]=useState("");\n  const [assets,setAssets]=useState<Asset[]>([]);
   const [requestKey,setRequestKey]=useState(()=>{
     const saved=sessionStorage.getItem("rf_test_job_idempotency");
     if(saved)return saved;
@@ -55,7 +55,7 @@ export default function App(){
     }).catch(()=>{setSession({authenticated:false});setStatus("Unavailable");});
   },[]);
 
-  async function loadJobs(){
+  async function loadAssets(){\n    try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}\n  }\n  async function loadJobs(){
     try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
     catch(e){setJobsError(errorMessage(e,"Could not load activity."));}
   }
@@ -91,7 +91,7 @@ export default function App(){
     catch(e){setJobsError(errorMessage(e,"Job action failed."));}
     finally{setJobBusy(false);}
   }
-  async function showEvents(id:string){
+  async function uploadFile(){\n    if(!selectedFile||!selected||selected==="CREATE")return;\n    setUploadBusy(true);setUploadError("");\n    try{\n      const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});\n      const projectId=projectResult.project.id as string;\n      const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});\n      const uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile});\n      if(!uploaded.ok)throw new Error("Upload failed. Please try again.");\n      await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});\n      setSelectedFile(null);\n      const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";\n      await loadAssets();\n    }catch(e){setUploadError(errorMessage(e,"Upload failed."));}\n    finally{setUploadBusy(false);}\n  }\n  async function downloadAsset(id:string){\n    try{const result=await api("/api/assets/"+id+"/download-url");window.open(result.download.url,"_blank","noopener,noreferrer");}\n    catch(e){setUploadError(errorMessage(e,"Could not prepare download."));}\n  }\n  async function deleteAsset(id:string){\n    try{await api("/api/assets/"+id,{method:"DELETE"});await loadAssets();}\n    catch(e){setUploadError(errorMessage(e,"Could not delete media."));}\n  }\n  async function showEvents(id:string){
     if(eventsFor===id){setEventsFor(null);return;}
     try{const result=await api("/api/jobs/"+id+"/events");setEvents(result.events||[]);setEventsFor(id);}
     catch(e){setJobsError(errorMessage(e,"Could not load job history."));}
@@ -131,8 +131,19 @@ export default function App(){
     </section>
 
     {selected&&<section className="selection-panel">
-      <div><p className="eyebrow">{selected}</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div>
-      <span className="coming-soon">Coming soon</span>
+      <div className="media-panel-main">
+        <p className="eyebrow">{selected}</p>
+        <h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2>
+        {selected!=="CREATE"&&<div className="media-upload">
+          <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>setSelectedFile(e.target.files?.[0]||null)} disabled={uploadBusy}/>
+          <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
+        </div>}
+        {uploadError&&<p className="error" role="alert">{uploadError}</p>}
+        {selected!=="CREATE"&&assets.length>0&&<div className="asset-list">{assets.map(asset=><div className="asset-row" key={asset.id}>
+          <span><strong>{asset.original_filename||"Media file"}</strong><small>{asset.upload_status==="ready"?"Ready":readable(asset.upload_status)}</small></span>
+          <span className="asset-actions">{asset.upload_status==="ready"&&<button className="text-action" onClick={()=>void downloadAsset(asset.id)}>Open</button>}<button className="text-action danger-action" onClick={()=>void deleteAsset(asset.id)}>Delete</button></span>
+        </div>)}</div>}
+      </div>
       <button className="quiet" onClick={()=>setSelected(null)} aria-label="Close">×</button>
     </section>}
 
