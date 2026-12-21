@@ -1,17 +1,19 @@
 import { neon } from "@neondatabase/serverless";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
   DATABASE_URL: string;
   OWNER_PASSWORD: string;
   SESSION_SECRET: string;
   GITHUB_DISPATCH_TOKEN?: string;
-  JOB_CALLBACK_SECRET?: string;
+  JOB_CALLBACK_SECRET?: string;\n  AWS_ACCESS_KEY_ID?: string;\n  AWS_SECRET_ACCESS_KEY?: string;\n  AWS_ENDPOINT_URL_S3?: string;\n  AWS_REGION?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 const COOKIE = "rf_session";
 const SESSION_SECONDS = 604800;
 const GITHUB_REPOSITORY = "blinkzdlfx-cell/reeel-forge";
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 3;\nconst MEDIA_BUCKET = "reelforge-media";\nconst OWNER_ID = "00000000-0000-4000-8000-000000000001";\nconst MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
 
 function logError(event:string,error:unknown,context:Record<string,string|number|boolean|null>={}) {
   const value=error instanceof Error?{name:error.name,message:error.message,stack:error.stack}: {name:"UnknownError",message:String(error)};
@@ -92,7 +94,31 @@ async function recoverJobs(env:Env) {
   const stranded=await sql`select id from jobs where status='queued' and updated_at < now()-interval '3 minutes' order by created_at limit 10`;
   for(const job of stranded)await sendJob(String(job.id),env);
 }
-async function route(request:Request,env:Env) {
+
+function storageClient(env:Env) {
+  if(!env.AWS_ACCESS_KEY_ID||!env.AWS_SECRET_ACCESS_KEY||!env.AWS_ENDPOINT_URL_S3)throw new Error("Private media storage is not configured.");
+  return new S3Client({region:env.AWS_REGION||"eu-central-1",endpoint:env.AWS_ENDPOINT_URL_S3,forcePathStyle:true,credentials:{accessKeyId:env.AWS_ACCESS_KEY_ID,secretAccessKey:env.AWS_SECRET_ACCESS_KEY}});
+}
+async function ensureOwner(sql:ReturnType<typeof neon>) {
+  await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
+}
+function safeFilename(value:string) {
+  const name=value.split(/[\\/]/).pop()||"upload";
+  return name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,180)||"upload";
+}
+async function cleanupAbandonedUploads(env:Env) {
+  const sql=neon(env.DATABASE_URL);
+  const rows=await sql`select id,object_key,bucket_name from assets where upload_status in ('pending','uploading') and created_at < now()-interval '24 hours' order by created_at limit 25`;
+  if(!rows.length)return;
+  const s3=storageClient(env);
+  for(const asset of rows) {
+    try {
+      await s3.send(new DeleteObjectCommand({Bucket:String(asset.bucket_name||MEDIA_BUCKET),Key:String(asset.object_key)}));
+      await sql`update assets set upload_status='failed',deleted_at=now(),upload_id=null where id=${asset.id}::uuid and upload_status in ('pending','uploading')`;
+    } catch(error) { logError("asset_cleanup_failed",error,{asset_id:String(asset.id)}); }
+  }
+}
+\nasync function route(request:Request,env:Env) {
   const url=new URL(request.url); const pathname=url.pathname.replace(/\/+$/,"")||"/";
   if((pathname==="/api/health"||pathname==="/health")&&(request.method==="GET"||request.method==="HEAD"))return healthResponse(request.method,env);
   if(pathname==="/api/login"&&request.method==="POST"){
@@ -170,7 +196,78 @@ async function route(request:Request,env:Env) {
 
   if(pathname.startsWith("/api/")){
     if(!await valid(request,env.SESSION_SECRET||""))return json({error:"Authentication required."},401);
-    if(pathname==="/api/jobs"&&request.method==="GET"){
+
+    if(pathname==="/api/projects"&&request.method==="POST") {
+      const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
+      let body:{product?:string;title?:string};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+      const product=body.product;const title=typeof body.title==="string"?body.title.trim().slice(0,120):"";
+      if(!["WATCH","EDIT","CREATE"].includes(String(product))||!title)return json({error:"A product and project title are required."},400);
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const rows=await sql`insert into projects(owner_id,product,title) values(${OWNER_ID}::uuid,${product},${title}) returning id,product,title,status,created_at`;
+      return json({project:rows[0]},201);
+    }
+    if(pathname==="/api/assets/upload-url"&&request.method==="POST") {
+      const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
+      let body:{project_id?:string;filename?:string;content_type?:string;byte_size?:number};
+      try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+      const projectId=String(body.project_id||"");const filename=safeFilename(String(body.filename||""));
+      const contentType=String(body.content_type||"").toLowerCase();const size=Number(body.byte_size);
+      if(!/^[0-9a-f-]{36}$/i.test(projectId)||!filename||!Number.isSafeInteger(size)||size<1||size>MAX_UPLOAD_BYTES)return json({error:"Invalid upload details or file exceeds the 5 GB single-upload limit."},400);
+      if(!(contentType.startsWith("video/")||contentType.startsWith("audio/")||contentType.startsWith("image/")))return json({error:"Only video, audio, and image files are supported."},415);
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const project=await sql`select id from projects where id=${projectId}::uuid and owner_id=${OWNER_ID}::uuid and status='active' limit 1`;
+      if(!project.length)return json({error:"Project not found."},404);
+      const assetId=crypto.randomUUID();const ext=(filename.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,10)||"bin";
+      const objectKey=`projects/${projectId}/originals/${assetId}.${ext}`;
+      await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status) values(${assetId}::uuid,${projectId}::uuid,'original',${objectKey},${MEDIA_BUCKET},${filename},${contentType},${size},'uploading')`;
+      try {
+        const s3=storageClient(env);
+        const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType,ContentLength:size});
+        const uploadUrl=await getSignedUrl(s3,command,{expiresIn:900});
+        return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{url:uploadUrl,method:"PUT",headers:{"Content-Type":contentType},expires_in:900}},201);
+      } catch(error) {
+        await sql`update assets set upload_status='failed' where id=${assetId}::uuid`;
+        throw error;
+      }
+    }
+    const completeAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/complete$/i);
+    if(completeAsset&&request.method==="POST") {
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const rows=await sql`select a.id,a.object_key,a.bucket_name,a.byte_size,a.upload_status from assets a join projects p on p.id=a.project_id where a.id=${completeAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Asset not found."},404);
+      const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
+      if(asset.upload_status!=="uploading")return json({error:"Upload is not active."},409);
+      const s3=storageClient(env);
+      const head=await s3.send(new HeadObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key)}));
+      if(Number(head.ContentLength)!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
+      const updated=await sql`update assets set upload_status='ready',uploaded_at=now() where id=${asset.id}::uuid returning id,project_id,original_filename,mime_type,byte_size,created_at,uploaded_at`;
+      return json({asset:{...updated[0],status:"ready"}});
+    }
+    if(pathname==="/api/assets"&&request.method==="GET") {
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const rows=await sql`select a.id,a.project_id,a.kind,a.original_filename,a.mime_type,a.byte_size,a.upload_status,a.created_at,a.uploaded_at from assets a join projects p on p.id=a.project_id where p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null order by a.created_at desc limit 100`;
+      return json({assets:rows});
+    }
+    const downloadAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/download-url$/i);
+    if(downloadAsset&&request.method==="GET") {
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const rows=await sql`select a.object_key,a.bucket_name,a.mime_type,a.original_filename from assets a join projects p on p.id=a.project_id where a.id=${downloadAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='ready' and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Asset not found."},404);
+      const asset=rows[0];const s3=storageClient(env);
+      const urlSigned=await getSignedUrl(s3,new GetObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),ResponseContentType:String(asset.mime_type||"application/octet-stream"),ResponseContentDisposition:`attachment; filename="${safeFilename(String(asset.original_filename||"download"))}"`}),{expiresIn:300});
+      return json({download:{url:urlSigned,expires_in:300}});
+    }
+    const deleteAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})$/i);
+    if(deleteAsset&&request.method==="DELETE") {
+      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const rows=await sql`select a.id,a.object_key,a.bucket_name from assets a join projects p on p.id=a.project_id where a.id=${deleteAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Asset not found."},404);
+      const asset=rows[0];const s3=storageClient(env);
+      await s3.send(new DeleteObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key)}));
+      await sql`update assets set upload_status='deleted',deleted_at=now(),upload_id=null where id=${asset.id}::uuid`;
+      return json({deleted:true});
+    }
+\n    if(pathname==="/api/jobs"&&request.method==="GET"){
       const rows=await neon(env.DATABASE_URL)`select id,product,job_type,status,mode,stage,progress,attempt,error_code,created_at,updated_at,completed_at,cancel_requested_at,last_checkpoint from jobs order by created_at desc limit 30`;
       return json({jobs:rows});
     }
@@ -247,6 +344,6 @@ export default {
     }
   },
   async scheduled(_controller:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}) {
-    ctx.waitUntil(recoverJobs(env).catch(error=>{logError("scheduled_recovery_failed",error);}));
+    ctx.waitUntil(recoverJobs(env).catch(error=>{logError("scheduled_recovery_failed",error);}));\n    ctx.waitUntil(cleanupAbandonedUploads(env).catch(error=>{logError("scheduled_asset_cleanup_failed",error);}));
   }
 };
