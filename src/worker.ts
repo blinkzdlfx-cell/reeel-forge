@@ -106,9 +106,6 @@ function storageClient(env:Env) {
   if(!env.AWS_ACCESS_KEY_ID||!env.AWS_SECRET_ACCESS_KEY||!env.AWS_ENDPOINT_URL_S3)throw new Error("Private media storage is not configured.");
   return new S3Client({region:env.AWS_REGION||"eu-central-1",endpoint:env.AWS_ENDPOINT_URL_S3,forcePathStyle:true,credentials:{accessKeyId:env.AWS_ACCESS_KEY_ID,secretAccessKey:env.AWS_SECRET_ACCESS_KEY}});
 }
-async function ensureOwner(sql:ReturnType<typeof neon>) {
-  await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
-}
 function safeFilename(value:string) {
   const name=value.split(/[\\/]/).pop()||"upload";
   return name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,180)||"upload";
@@ -210,7 +207,7 @@ async function route(request:Request,env:Env) {
       let body:{product?:string;title?:string};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
       const product=body.product;const title=typeof body.title==="string"?body.title.trim().slice(0,120):"";
       if(!["WATCH","EDIT","CREATE"].includes(String(product))||!title)return json({error:"A product and project title are required."},400);
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const rows=await sql`insert into projects(owner_id,product,title) values(${OWNER_ID}::uuid,${product},${title}) returning id,product,title,status,created_at`;
       return json({project:rows[0]},201);
     }
@@ -222,7 +219,7 @@ async function route(request:Request,env:Env) {
       const contentType=String(body.content_type||"").toLowerCase();const size=Number(body.byte_size);
       if(!/^[0-9a-f-]{36}$/i.test(projectId)||!filename||!Number.isSafeInteger(size)||size<1||size>MAX_UPLOAD_BYTES)return json({error:"Invalid upload details or file exceeds the 5 GB single-upload limit."},400);
       if(!(contentType.startsWith("video/")||contentType.startsWith("audio/")||contentType.startsWith("image/")))return json({error:"Only video, audio, and image files are supported."},415);
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const project=await sql`select id from projects where id=${projectId}::uuid and owner_id=${OWNER_ID}::uuid and status='active' limit 1`;
       if(!project.length)return json({error:"Project not found."},404);
       const assetId=crypto.randomUUID();const ext=(filename.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,10)||"bin";
@@ -240,7 +237,7 @@ async function route(request:Request,env:Env) {
     }
     const completeAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/complete$/i);
     if(completeAsset&&request.method==="POST") {
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const rows=await sql`select a.id,a.object_key,a.bucket_name,a.byte_size,a.upload_status from assets a join projects p on p.id=a.project_id where a.id=${completeAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
       if(!rows.length)return json({error:"Asset not found."},404);
       const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
@@ -252,13 +249,13 @@ async function route(request:Request,env:Env) {
       return json({asset:{...updated[0],status:"ready"}});
     }
     if(pathname==="/api/assets"&&request.method==="GET") {
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const rows=await sql`select a.id,a.project_id,a.kind,a.original_filename,a.mime_type,a.byte_size,a.upload_status,a.created_at,a.uploaded_at from assets a join projects p on p.id=a.project_id where p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null order by a.created_at desc limit 100`;
       return json({assets:rows});
     }
     const downloadAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/download-url$/i);
     if(downloadAsset&&request.method==="GET") {
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const rows=await sql`select a.object_key,a.bucket_name,a.mime_type,a.original_filename from assets a join projects p on p.id=a.project_id where a.id=${downloadAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='ready' and a.deleted_at is null limit 1`;
       if(!rows.length)return json({error:"Asset not found."},404);
       const asset=rows[0];const s3=storageClient(env);
@@ -267,7 +264,7 @@ async function route(request:Request,env:Env) {
     }
     const deleteAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})$/i);
     if(deleteAsset&&request.method==="DELETE") {
-      const sql=neon(env.DATABASE_URL);await ensureOwner(sql);
+      const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
       const rows=await sql`select a.id,a.object_key,a.bucket_name from assets a join projects p on p.id=a.project_id where a.id=${deleteAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
       if(!rows.length)return json({error:"Asset not found."},404);
       const asset=rows[0];const s3=storageClient(env);
