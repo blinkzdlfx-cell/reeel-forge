@@ -1,54 +1,166 @@
 import { useEffect, useState } from "react";
+
 type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
 type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
-type DebugEntry = {id:number;time:string;level:"info"|"success"|"error"|"warn";message:string;requestId?:string;status?:number;detail?:string};
-class ApiError extends Error { requestId?:string; status:number; detail?:string; constructor(message:string,status:number,requestId?:string,detail?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;this.detail=detail;} }
-const products: {id:Product;eyebrow:string;title:string;description:string;detail:string}[] = [
-{id:"WATCH",eyebrow:"UNDERSTAND",title:"Know every moment.",description:"Turn a video into a timestamped understanding you can return to and ask questions about.",detail:"Video intelligence"},
-{id:"EDIT",eyebrow:"TRANSFORM",title:"Shape the story.",description:"Plan and refine edits without losing the original. Every approved version stays yours.",detail:"Non-destructive editing"},
-{id:"CREATE",eyebrow:"GENERATE",title:"Make something move.",description:"Build motion-graphics videos from an idea, with no footage required.",detail:"Motion graphics studio"}];
-async function api(path:string,init?:RequestInit,onDebug?:(entry:Omit<DebugEntry,"id"|"time">)=>void){
- const method=init?.method||"GET";onDebug?.({level:"info",message:`${method} ${path} — request started`});
- let response:Response;
- try{response=await fetch(path,{...init,headers:{"content-type":"application/json",...init?.headers},credentials:"same-origin"})}
- catch(error){const message=error instanceof Error?`${error.name}: ${error.message}`:String(error);onDebug?.({level:"error",message:"Browser/network request failed",detail:message});throw error}
- const body=await response.json().catch(()=>({}));
- const requestId=response.headers.get("x-reelforge-request-id")||(typeof body.request_id==="string"?body.request_id:undefined);
- if(!response.ok){const message=typeof body.error==="string"?body.error:`HTTP ${response.status} ${response.statusText}`;const detail=JSON.stringify(body);onDebug?.({level:"error",message,requestId,status:response.status,detail});throw new ApiError(message,response.status,requestId,detail)}
- onDebug?.({level:"success",message:`${method} ${path} — HTTP ${response.status}`,requestId,status:response.status});
- return body;
+class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
+const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
+  {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
+  {id:"EDIT",label:"TRANSFORM",title:"Shape the story",description:"Refine footage with controlled, non-destructive edits.",number:"02"},
+  {id:"CREATE",label:"GENERATE",title:"Create from an idea",description:"Build motion-graphics videos without source footage.",number:"03"}
+];
+async function api(path:string,init?:RequestInit){
+  let response:Response;
+  try { response=await fetch(path,{...init,headers:{"content-type":"application/json",...init?.headers},credentials:"same-origin"}); }
+  catch(error){throw error;}
+  const body=await response.json().catch(()=>({}));
+  const requestId=response.headers.get("x-reelforge-request-id")||(typeof body.request_id==="string"?body.request_id:undefined);
+  if(!response.ok) throw new ApiError(typeof body.error==="string"?body.error:`HTTP ${response.status} ${response.statusText}`,response.status,requestId);
+  return body;
 }
-function readable(value:string){return value.replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase())}
+function errorMessage(error:unknown,fallback:string){
+  const message=error instanceof Error?error.message:fallback;
+  return error instanceof ApiError&&error.requestId?`${message} · Request ID: ${error.requestId}`:message;
+}
+function readable(value:string){return value.replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase());}
+
 export default function App(){
- const [session,setSession]=useState<{authenticated:boolean}|null>(null),[password,setPassword]=useState(""),[showPassword,setShowPassword]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[mode,setMode]=useState<Mode>("automatic"),[selected,setSelected]=useState<Product|null>(null),[status,setStatus]=useState("Checking secure connection");
- const [jobs,setJobs]=useState<Job[]>([]),[jobsError,setJobsError]=useState(""),[jobBusy,setJobBusy]=useState(false),[simulateFailure,setSimulateFailure]=useState(false),[events,setEvents]=useState<JobEvent[]>([]),[eventsFor,setEventsFor]=useState<string|null>(null),[requestKey,setRequestKey]=useState(()=>{const saved=sessionStorage.getItem("rf_test_job_idempotency");if(saved)return saved;const key=crypto.randomUUID();sessionStorage.setItem("rf_test_job_idempotency",key);return key;});
- const [debugEntries,setDebugEntries]=useState<DebugEntry[]>([]),[debugOpen,setDebugOpen]=useState(true);
- function writeDebug(entry:Omit<DebugEntry,"id"|"time">){const row:DebugEntry={...entry,id:Date.now()+Math.random(),time:new Date().toLocaleTimeString()};setDebugEntries(previous=>[...previous.slice(-79),row]);if(entry.level==="error")console.error("[ReelForge diagnostic]",row);else console.info("[ReelForge diagnostic]",row)}
- useEffect(()=>{api("/api/session").then(async s=>{setSession(s);const health=await api("/api/health").catch(()=>({database:"unavailable"}));setStatus(health.database==="connected"?"Connected":"Database unavailable")}).catch(()=>{setSession({authenticated:false});setStatus("Connection unavailable")})},[]);
- useEffect(()=>{const onError=(event:ErrorEvent)=>writeDebug({level:"error",message:"Browser JavaScript error",detail:`${event.message} (${event.filename||"unknown file"}:${event.lineno||0}:${event.colno||0})`});const onRejection=(event:PromiseRejectionEvent)=>writeDebug({level:"error",message:"Unhandled browser promise rejection",detail:event.reason instanceof Error?`${event.reason.name}: ${event.reason.message}`:String(event.reason)});window.addEventListener("error",onError);window.addEventListener("unhandledrejection",onRejection);return()=>{window.removeEventListener("error",onError);window.removeEventListener("unhandledrejection",onRejection)}},[]);
- async function loadJobs(){try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("")}catch(e){setJobsError(e instanceof Error?e.message:"Could not load jobs.")}}
- useEffect(()=>{if(!session?.authenticated)return;void loadJobs();const timer=window.setInterval(()=>void loadJobs(),5000);return()=>window.clearInterval(timer)},[session?.authenticated]);
- async function signIn(e:React.FormEvent){e.preventDefault();setBusy(true);setError("");try{const s=await api("/api/login",{method:"POST",body:JSON.stringify({password})});setSession(s);setPassword("");setStatus("Connected")}catch(e){setError(e instanceof Error?e.message:"Sign-in failed.")}finally{setBusy(false)}}
- async function signOut(){await api("/api/logout",{method:"POST"}).catch(()=>undefined);setSession({authenticated:false});setSelected(null);setJobs([])}
- async function startTest(){setJobBusy(true);setJobsError("");writeDebug({level:"info",message:"Start test job clicked",detail:`Mode: ${mode}; recovery simulation: ${simulateFailure?"ON":"OFF"}`});try{await api("/api/jobs/test",{method:"POST",body:JSON.stringify({mode,idempotency_key:requestKey,simulate_failure:simulateFailure})},writeDebug);writeDebug({level:"success",message:"Server accepted the test job."});const nextKey=crypto.randomUUID();sessionStorage.setItem("rf_test_job_idempotency",nextKey);setRequestKey(nextKey);await loadJobs()}catch(e){const err=e instanceof Error?e:new Error(String(e));const requestId=e instanceof ApiError?e.requestId:undefined;const status=e instanceof ApiError?e.status:undefined;writeDebug({level:"error",message:`Start test job failed: ${err.message}`,requestId,status,detail:e instanceof ApiError?e.detail:err.stack});setJobsError(requestId?`${err.message} (Request ID: ${requestId})`:err.message)}finally{setJobBusy(false)}}
- async function jobAction(id:string,action:"cancel"|"retry"){setJobBusy(true);setJobsError("");try{await api("/api/jobs/"+id+"/"+action,{method:"POST"});await loadJobs()}catch(e){setJobsError(e instanceof Error?e.message:"Job action failed.")}finally{setJobBusy(false)}}
- async function showEvents(id:string){if(eventsFor===id){setEventsFor(null);return}try{const result=await api("/api/jobs/"+id+"/events");setEvents(result.events||[]);setEventsFor(id)}catch(e){setJobsError(e instanceof Error?e.message:"Could not load job history.")}}
- if(!session)return <main className="loading"><span className="brand-mark">R</span><p>{status}</p></main>;
- if(!session.authenticated)return <main className="auth-shell"><div className="auth-card"><div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div><p className="eyebrow">PRIVATE WORKSPACE</p><h1>Your video,<br/><em>your vision.</em></h1><p className="muted">Sign in to your private ReelForge studio.</p><form onSubmit={signIn}><label htmlFor="password">Owner password</label><div className="password-field"><input id="password" type={showPassword?"text":"password"} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/><button className="password-toggle" type="button" onClick={()=>setShowPassword(value=>!value)} aria-label={showPassword?"Hide password":"Show password"} aria-pressed={showPassword}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{showPassword?<><path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5 0 8.5 4.2 9.5 6.5a11.8 11.8 0 0 1-3.1 4.1"/><path d="M6.2 6.2A12.2 12.2 0 0 0 2.5 11.5C3.5 13.8 7 18 12 18c1 0 2-.2 2.9-.5"/></>:<><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></>}</svg></button></div>{error&&<p className="error" role="alert">{error}</p>}<button className="primary" disabled={busy||!password}>{busy?"Signing in…":"Enter studio"} <span>↗</span></button></form><p className="tiny">Private access · Secure session</p></div></main>;
- return <main className="app-shell"><header className="topbar"><div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div><div className="top-actions"><span className="connection"><i/> {status}</span><button className="quiet" onClick={signOut}>Sign out</button></div></header>
- <section className="hero"><p className="eyebrow">YOUR CREATIVE WORKSPACE</p><h1>Make video mean<br/><em>more.</em></h1><p className="hero-copy">One studio. Three ways to work with video.</p><div className="mode-control" aria-label="Working mode">{(["automatic","guided","manual"] as Mode[]).map(item=><button key={item} className={mode===item?"mode active":"mode"} onClick={()=>setMode(item)}>{item}</button>)}</div><p className="mode-note">{mode==="automatic"?"ReelForge makes sensible decisions and keeps you moving.":mode==="guided"?"Review important choices as you work.":"Take direct control of the creative process."}</p></section>
- <section className="jobs-panel"><div className="jobs-heading"><div><p className="eyebrow">PHASE 2 · JOB CONTROL</p><h2>Processing activity</h2><p className="muted">Create and monitor a safe foundation test. Job state refreshes automatically.</p></div><button className="quiet" onClick={()=>void loadJobs()}>Refresh</button></div>
- <div className="job-controls"><label className="test-toggle"><input type="checkbox" checked={simulateFailure} onChange={e=>setSimulateFailure(e.target.checked)}/> Test automatic recovery (one simulated failure)</label><button className="primary job-start" disabled={jobBusy} onClick={()=>void startTest()}>{jobBusy?"Working…":simulateFailure?"Start recovery test":"Start test job"} <span>↗</span></button></div>
- {jobsError&&<p className="error" role="alert">{jobsError}</p>}
- <section className="debug-console" aria-label="Temporary diagnostic console">
-  <div className="debug-heading"><div><p className="eyebrow">TEMPORARY DIAGNOSTICS</p><strong>Browser & request console</strong><p className="debug-caption">Shows button activity, HTTP responses, request IDs and browser errors. Remove this panel after troubleshooting.</p></div><div className="debug-actions"><button className="quiet" onClick={()=>setDebugOpen(value=>!value)}>{debugOpen?"Hide":"Show"}</button><button className="quiet" onClick={()=>setDebugEntries([])}>Clear</button></div></div>
-  {debugOpen&&<div className="debug-output" role="log" aria-live="polite">{debugEntries.length===0?<p className="debug-empty">No diagnostic events yet. Click “Start test job” to capture the next attempt.</p>:debugEntries.map(entry=><article className={`debug-entry ${entry.level}`} key={entry.id}><div className="debug-entry-top"><time>{entry.time}</time><span>{entry.level.toUpperCase()}</span>{entry.status!==undefined&&<span>HTTP {entry.status}</span>}</div><p>{entry.message}</p>{entry.requestId&&<p className="debug-request-id">Request ID: <code>{entry.requestId}</code></p>}{entry.detail&&<pre>{entry.detail}</pre>}</article>)}</div>}
- </section>
- {jobs.length===0?<p className="empty-jobs">No jobs yet. Start a test job to verify the runner and database.</p>:<div className="job-list">{jobs.map(job=><article className="job-item" key={job.id}><div className="job-title-row"><div><strong>{readable(job.job_type)}</strong><span className={"job-status "+job.status}>{readable(job.status)}</span></div><span className="job-attempt">Attempt {job.attempt}/{job.max_attempts||3}</span></div><div className="job-stage">{readable(job.stage||"queued")} · {job.progress}%</div><div className="progress-track"><span style={{width:job.progress+"%"}}/></div>{job.error_code&&<p className="error-code">{readable(job.error_code)}</p>}{job.cancel_requested_at&&<p className="error-code">Cancellation requested; runner will stop at its next checkpoint.</p>}<div className="job-actions"><button className="text-action" onClick={()=>void showEvents(job.id)}>{eventsFor===job.id?"Hide history":"View history"}</button>{(job.status==="queued"||job.status==="running")&&<button className="text-action danger-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"cancel")}>Cancel</button>}{job.status==="failed"&&job.attempt<(job.max_attempts||3)&&<button className="text-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"retry")}>Retry</button>}</div>{eventsFor===job.id&&<div className="event-list">{events.map(event=><div className="event-row" key={event.id}><span>{readable(event.event_type)}</span><span>{event.stage?readable(event.stage):""}</span><time>{new Date(event.created_at).toLocaleString()}</time></div>)}</div>}</article>)}</div>}
- <p className="tiny">This test uses no uploaded media. Recovery runs on a five-minute production schedule.</p></section>
- <section className="product-grid" aria-label="ReelForge products">{products.map((p,i)=><button className={selected===p.id?"product-card selected":"product-card"} key={p.id} onClick={()=>setSelected(p.id)}><div className="card-top"><span className="card-index">0{i+1}</span><span className="arrow">↗</span></div><p className="eyebrow">{p.eyebrow}</p><h2>{p.id}</h2><h3>{p.title}</h3><p className="card-description">{p.description}</p><span className="card-detail">{p.detail}</span></button>)}</section>
- {selected&&<section className="selection-panel"><div><p className="eyebrow">{selected} SELECTED</p><h2>{selected==="WATCH"?"Understand a video":selected==="EDIT"?"Transform a video":"Create from an idea"}</h2><p className="muted">The {selected} media workflow belongs to its later implementation phase. The Phase 2 job controls above are ready for foundation testing.</p></div><button className="quiet" onClick={()=>setSelected(null)}>Close</button></section>}
- <footer><span>REELFORGE <span className="muted">· PRIVATE STUDIO</span></span><span>Built for the story behind every frame.</span></footer></main>;
+  const [session,setSession]=useState<{authenticated:boolean}|null>(null);
+  const [password,setPassword]=useState("");
+  const [showPassword,setShowPassword]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [mode,setMode]=useState<Mode>("automatic");
+  const [selected,setSelected]=useState<Product|null>(null);
+  const [status,setStatus]=useState("Connecting");
+  const [jobs,setJobs]=useState<Job[]>([]);
+  const [jobsError,setJobsError]=useState("");
+  const [jobBusy,setJobBusy]=useState(false);
+  const [simulateFailure,setSimulateFailure]=useState(false);
+  const [events,setEvents]=useState<JobEvent[]>([]);
+  const [eventsFor,setEventsFor]=useState<string|null>(null);
+  const [activityOpen,setActivityOpen]=useState(false);
+  const [requestKey,setRequestKey]=useState(()=>{
+    const saved=sessionStorage.getItem("rf_test_job_idempotency");
+    if(saved)return saved;
+    const key=crypto.randomUUID();sessionStorage.setItem("rf_test_job_idempotency",key);return key;
+  });
+
+  useEffect(()=>{
+    api("/api/session").then(async s=>{
+      setSession(s);
+      const health=await api("/api/health").catch(()=>({database:"unavailable"}));
+      setStatus(health.database==="connected"?"Connected":"Unavailable");
+    }).catch(()=>{setSession({authenticated:false});setStatus("Unavailable");});
+  },[]);
+
+  async function loadJobs(){
+    try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
+    catch(e){setJobsError(errorMessage(e,"Could not load activity."));}
+  }
+  useEffect(()=>{
+    if(!session?.authenticated)return;
+    void loadJobs();
+    const timer=window.setInterval(()=>void loadJobs(),5000);
+    return()=>window.clearInterval(timer);
+  },[session?.authenticated]);
+
+  async function signIn(e:React.FormEvent){
+    e.preventDefault();setBusy(true);setError("");
+    try{const s=await api("/api/login",{method:"POST",body:JSON.stringify({password})});setSession(s);setPassword("");setStatus("Connected");}
+    catch(e){setError(errorMessage(e,"Sign-in failed."));}
+    finally{setBusy(false);}
+  }
+  async function signOut(){
+    await api("/api/logout",{method:"POST"}).catch(()=>undefined);
+    setSession({authenticated:false});setSelected(null);setJobs([]);
+  }
+  async function startTest(){
+    setJobBusy(true);setJobsError("");
+    try{
+      await api("/api/jobs/test",{method:"POST",body:JSON.stringify({mode,idempotency_key:requestKey,simulate_failure:simulateFailure})});
+      const nextKey=crypto.randomUUID();sessionStorage.setItem("rf_test_job_idempotency",nextKey);setRequestKey(nextKey);
+      await loadJobs();
+    }catch(e){setJobsError(errorMessage(e,"Could not start the job."));}
+    finally{setJobBusy(false);}
+  }
+  async function jobAction(id:string,action:"cancel"|"retry"){
+    setJobBusy(true);setJobsError("");
+    try{await api("/api/jobs/"+id+"/"+action,{method:"POST"});await loadJobs();}
+    catch(e){setJobsError(errorMessage(e,"Job action failed."));}
+    finally{setJobBusy(false);}
+  }
+  async function showEvents(id:string){
+    if(eventsFor===id){setEventsFor(null);return;}
+    try{const result=await api("/api/jobs/"+id+"/events");setEvents(result.events||[]);setEventsFor(id);}
+    catch(e){setJobsError(errorMessage(e,"Could not load job history."));}
+  }
+
+  if(!session)return <main className="loading"><span className="brand-mark">R</span><span>{status}</span></main>;
+  if(!session.authenticated)return <main className="auth-shell"><div className="auth-card">
+    <div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div>
+    <p className="eyebrow">PRIVATE STUDIO</p><h1>Your video.<br/><em>Your vision.</em></h1>
+    <form onSubmit={signIn}><label htmlFor="password">Owner password</label><div className="password-field">
+      <input id="password" type={showPassword?"text":"password"} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/>
+      <button className="password-toggle" type="button" onClick={()=>setShowPassword(value=>!value)} aria-label={showPassword?"Hide password":"Show password"} aria-pressed={showPassword}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">{showPassword?<><path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5 0 8.5 4.2 9.5 6.5a11.8 11.8 0 0 1-3.1 4.1"/><path d="M6.2 6.2A12.2 12.2 0 0 0 2.5 11.5C3.5 13.8 7 18 12 18c1 0 2-.2 2.9-.5"/></>:<><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></>}</svg>
+      </button></div>
+      {error&&<p className="error" role="alert">{error}</p>}
+      <button className="primary" disabled={busy||!password}>{busy?"Signing in…":"Enter studio"}<span>↗</span></button>
+    </form>
+    <p className="tiny">Private access · Secure session</p>
+  </div></main>;
+
+  return <main className="app-shell">
+    <header className="topbar">
+      <div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div>
+      <div className="top-actions"><span className="connection"><i/> {status}</span><button className="quiet" onClick={signOut}>Sign out</button></div>
+    </header>
+
+    <section className="welcome">
+      <div><p className="eyebrow">YOUR CREATIVE WORKSPACE</p><h1>Make it <em>move.</em></h1></div>
+      <div className="mode-picker" aria-label="Working mode">{(["automatic","guided","manual"] as Mode[]).map(item=><button key={item} className={mode===item?"mode active":"mode"} onClick={()=>setMode(item)}>{item}</button>)}</div>
+    </section>
+
+    <section className="product-grid" aria-label="ReelForge products">
+      {products.map(p=><button className={selected===p.id?"product-card selected":"product-card"} key={p.id} onClick={()=>setSelected(p.id)}>
+        <div className="card-top"><span className="card-index">{p.number}</span><span className="arrow">↗</span></div>
+        <p className="eyebrow">{p.label}</p><h2>{p.id}</h2><h3>{p.title}</h3><p className="card-description">{p.description}</p>
+      </button>)}
+    </section>
+
+    {selected&&<section className="selection-panel">
+      <div><p className="eyebrow">{selected}</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div>
+      <span className="coming-soon">Coming soon</span>
+      <button className="quiet" onClick={()=>setSelected(null)} aria-label="Close">×</button>
+    </section>}
+
+    <section className="activity-section">
+      <button className="activity-toggle" onClick={()=>setActivityOpen(value=>!value)} aria-expanded={activityOpen}>
+        <span><span className="activity-dot"/><strong>Processing activity</strong><small>{jobs.length} jobs</small></span>
+        <span className="activity-chevron">{activityOpen?"−":"+"}</span>
+      </button>
+      {activityOpen&&<div className="activity-content">
+        <div className="activity-toolbar">
+          <label className="test-toggle"><input type="checkbox" checked={simulateFailure} onChange={e=>setSimulateFailure(e.target.checked)}/> Simulate one failure</label>
+          <button className="primary job-start" disabled={jobBusy} onClick={()=>void startTest()}>{jobBusy?"Working…":simulateFailure?"Run recovery test":"Run system test"}<span>↗</span></button>
+        </div>
+        {jobsError&&<p className="error" role="alert">{jobsError}</p>}
+        {jobs.length===0?<p className="empty-jobs">No activity yet.</p>:<div className="job-list">{jobs.map(job=><article className="job-item" key={job.id}>
+          <div className="job-title-row"><div><strong>{readable(job.job_type)}</strong><span className={"job-status "+job.status}>{readable(job.status)}</span></div><span className="job-attempt">{job.attempt}/{job.max_attempts||3}</span></div>
+          <div className="job-stage">{readable(job.stage||"queued")} · {job.progress}%</div><div className="progress-track"><span style={{width:job.progress+"%"}}/></div>
+          {job.error_code&&<p className="error-code">{readable(job.error_code)}</p>}
+          {job.cancel_requested_at&&<p className="error-code">Cancellation requested</p>}
+          <div className="job-actions"><button className="text-action" onClick={()=>void showEvents(job.id)}>{eventsFor===job.id?"Hide history":"History"}</button>
+            {(job.status==="queued"||job.status==="running")&&<button className="text-action danger-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"cancel")}>Cancel</button>}
+            {job.status==="failed"&&job.attempt<(job.max_attempts||3)&&<button className="text-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"retry")}>Retry</button>}
+          </div>
+          {eventsFor===job.id&&<div className="event-list">{events.map(event=><div className="event-row" key={event.id}><span>{readable(event.event_type)}</span><span>{event.stage?readable(event.stage):""}</span><time>{new Date(event.created_at).toLocaleString()}</time></div>)}</div>}
+        </article>)}</div>}
+      </div>}
+    </section>
+
+    <footer><span>REELFORGE <span className="muted">· PRIVATE STUDIO</span></span><span>Connected · Secure workspace</span></footer>
+  </main>;
 }
