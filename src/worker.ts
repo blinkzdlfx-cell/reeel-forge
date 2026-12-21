@@ -7,13 +7,20 @@ interface Env {
   OWNER_PASSWORD: string;
   SESSION_SECRET: string;
   GITHUB_DISPATCH_TOKEN?: string;
-  JOB_CALLBACK_SECRET?: string;\n  AWS_ACCESS_KEY_ID?: string;\n  AWS_SECRET_ACCESS_KEY?: string;\n  AWS_ENDPOINT_URL_S3?: string;\n  AWS_REGION?: string;
+  JOB_CALLBACK_SECRET?: string;
+  AWS_ACCESS_KEY_ID?: string;
+  AWS_SECRET_ACCESS_KEY?: string;
+  AWS_ENDPOINT_URL_S3?: string;
+  AWS_REGION?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 const COOKIE = "rf_session";
 const SESSION_SECONDS = 604800;
 const GITHUB_REPOSITORY = "blinkzdlfx-cell/reeel-forge";
-const MAX_ATTEMPTS = 3;\nconst MEDIA_BUCKET = "reelforge-media";\nconst OWNER_ID = "00000000-0000-4000-8000-000000000001";\nconst MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
+const MAX_ATTEMPTS = 3;
+const MEDIA_BUCKET = "reelforge-media";
+const OWNER_ID = "00000000-0000-4000-8000-000000000001";
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
 
 function logError(event:string,error:unknown,context:Record<string,string|number|boolean|null>={}) {
   const value=error instanceof Error?{name:error.name,message:error.message,stack:error.stack}: {name:"UnknownError",message:String(error)};
@@ -118,7 +125,8 @@ async function cleanupAbandonedUploads(env:Env) {
     } catch(error) { logError("asset_cleanup_failed",error,{asset_id:String(asset.id)}); }
   }
 }
-\nasync function route(request:Request,env:Env) {
+
+async function route(request:Request,env:Env) {
   const url=new URL(request.url); const pathname=url.pathname.replace(/\/+$/,"")||"/";
   if((pathname==="/api/health"||pathname==="/health")&&(request.method==="GET"||request.method==="HEAD"))return healthResponse(request.method,env);
   if(pathname==="/api/login"&&request.method==="POST"){
@@ -267,7 +275,8 @@ async function cleanupAbandonedUploads(env:Env) {
       await sql`update assets set upload_status='deleted',deleted_at=now(),upload_id=null where id=${asset.id}::uuid`;
       return json({deleted:true});
     }
-\n    if(pathname==="/api/jobs"&&request.method==="GET"){
+
+    if(pathname==="/api/jobs"&&request.method==="GET"){
       const rows=await neon(env.DATABASE_URL)`select id,product,job_type,status,mode,stage,progress,attempt,error_code,created_at,updated_at,completed_at,cancel_requested_at,last_checkpoint from jobs order by created_at desc limit 30`;
       return json({jobs:rows});
     }
@@ -344,6 +353,7 @@ export default {
     }
   },
   async scheduled(_controller:unknown,env:Env,ctx:{waitUntil(promise:Promise<unknown>):void}) {
-    ctx.waitUntil(recoverJobs(env).catch(error=>{logError("scheduled_recovery_failed",error);}));\n    ctx.waitUntil(cleanupAbandonedUploads(env).catch(error=>{logError("scheduled_asset_cleanup_failed",error);}));
+    ctx.waitUntil(recoverJobs(env).catch(error=>{logError("scheduled_recovery_failed",error);}));
+    ctx.waitUntil(cleanupAbandonedUploads(env).catch(error=>{logError("scheduled_asset_cleanup_failed",error);}));
   }
 };
