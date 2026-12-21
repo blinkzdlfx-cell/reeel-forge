@@ -222,7 +222,7 @@ async function cleanupAbandonedUploads(env:Env) {
       await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status) values(${assetId}::uuid,${projectId}::uuid,'original',${objectKey},${MEDIA_BUCKET},${filename},${contentType},${size},'uploading')`;
       try {
         const s3=storageClient(env);
-        const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType,ContentLength:size});
+        const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType});
         const uploadUrl=await getSignedUrl(s3,command,{expiresIn:900});
         return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{url:uploadUrl,method:"PUT",headers:{"Content-Type":contentType},expires_in:900}},201);
       } catch(error) {
