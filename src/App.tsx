@@ -63,7 +63,11 @@ export default function App(){
   async function loadAssets(){
     try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}
   }
-  useEffect(()=>{\n    if(session?.authenticated&&selected&&selected!==\"CREATE\")void loadAssets();\n  },[session?.authenticated,selected]);\n\n  async function loadJobs(){
+  useEffect(()=>{
+    if(session?.authenticated&&selected&&selected!=="CREATE")void loadAssets();
+  },[session?.authenticated,selected]);
+
+  async function loadJobs(){
     try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
     catch(e){setJobsError(errorMessage(e,"Could not load activity."));}
   }
