@@ -4,6 +4,7 @@ ALTER TABLE assets
   ADD COLUMN IF NOT EXISTS upload_status text NOT NULL DEFAULT 'ready'
     CHECK (upload_status IN ('pending','uploading','ready','failed','deleted')),
   ADD COLUMN IF NOT EXISTS uploaded_at timestamptz,
+  ADD COLUMN IF NOT EXISTS upload_id text,
   ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS assets_project_created_idx
