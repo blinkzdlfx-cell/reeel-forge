@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
-type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};\ntype Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
+type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
+type Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
 class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
 const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
   {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
@@ -40,7 +41,11 @@ export default function App(){
   const [simulateFailure,setSimulateFailure]=useState(false);
   const [events,setEvents]=useState<JobEvent[]>([]);
   const [eventsFor,setEventsFor]=useState<string|null>(null);
-  const [activityOpen,setActivityOpen]=useState(false);\n  const [selectedFile,setSelectedFile]=useState<File|null>(null);\n  const [uploadBusy,setUploadBusy]=useState(false);\n  const [uploadError,setUploadError]=useState("");\n  const [assets,setAssets]=useState<Asset[]>([]);
+  const [activityOpen,setActivityOpen]=useState(false);
+  const [selectedFile,setSelectedFile]=useState<File|null>(null);
+  const [uploadBusy,setUploadBusy]=useState(false);
+  const [uploadError,setUploadError]=useState("");
+  const [assets,setAssets]=useState<Asset[]>([]);
   const [requestKey,setRequestKey]=useState(()=>{
     const saved=sessionStorage.getItem("rf_test_job_idempotency");
     if(saved)return saved;
@@ -55,7 +60,10 @@ export default function App(){
     }).catch(()=>{setSession({authenticated:false});setStatus("Unavailable");});
   },[]);
 
-  async function loadAssets(){\n    try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}\n  }\n  async function loadJobs(){
+  async function loadAssets(){
+    try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}
+  }
+  async function loadJobs(){
     try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
     catch(e){setJobsError(errorMessage(e,"Could not load activity."));}
   }
@@ -91,7 +99,31 @@ export default function App(){
     catch(e){setJobsError(errorMessage(e,"Job action failed."));}
     finally{setJobBusy(false);}
   }
-  async function uploadFile(){\n    if(!selectedFile||!selected||selected==="CREATE")return;\n    setUploadBusy(true);setUploadError("");\n    try{\n      const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});\n      const projectId=projectResult.project.id as string;\n      const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});\n      const uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile});\n      if(!uploaded.ok)throw new Error("Upload failed. Please try again.");\n      await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});\n      setSelectedFile(null);\n      const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";\n      await loadAssets();\n    }catch(e){setUploadError(errorMessage(e,"Upload failed."));}\n    finally{setUploadBusy(false);}\n  }\n  async function downloadAsset(id:string){\n    try{const result=await api("/api/assets/"+id+"/download-url");window.open(result.download.url,"_blank","noopener,noreferrer");}\n    catch(e){setUploadError(errorMessage(e,"Could not prepare download."));}\n  }\n  async function deleteAsset(id:string){\n    try{await api("/api/assets/"+id,{method:"DELETE"});await loadAssets();}\n    catch(e){setUploadError(errorMessage(e,"Could not delete media."));}\n  }\n  async function showEvents(id:string){
+  async function uploadFile(){
+    if(!selectedFile||!selected||selected==="CREATE")return;
+    setUploadBusy(true);setUploadError("");
+    try{
+      const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
+      const projectId=projectResult.project.id as string;
+      const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
+      const uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile});
+      if(!uploaded.ok)throw new Error("Upload failed. Please try again.");
+      await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});
+      setSelectedFile(null);
+      const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
+      await loadAssets();
+    }catch(e){setUploadError(errorMessage(e,"Upload failed."));}
+    finally{setUploadBusy(false);}
+  }
+  async function downloadAsset(id:string){
+    try{const result=await api("/api/assets/"+id+"/download-url");window.open(result.download.url,"_blank","noopener,noreferrer");}
+    catch(e){setUploadError(errorMessage(e,"Could not prepare download."));}
+  }
+  async function deleteAsset(id:string){
+    try{await api("/api/assets/"+id,{method:"DELETE"});await loadAssets();}
+    catch(e){setUploadError(errorMessage(e,"Could not delete media."));}
+  }
+  async function showEvents(id:string){
     if(eventsFor===id){setEventsFor(null);return;}
     try{const result=await api("/api/jobs/"+id+"/events");setEvents(result.events||[]);setEventsFor(id);}
     catch(e){setJobsError(errorMessage(e,"Could not load job history."));}
