@@ -111,3 +111,15 @@ footer{display:flex;justify-content:space-between;gap:15px;padding:27px 0 24px;m
   .auth-card{padding:30px 24px}
 }
 @media(max-width:380px){.app-shell{padding:0 14px}.welcome h1{font-size:54px}.topbar .brand{font-size:10px}.selection-panel h2{font-size:15px}}
+
+.media-panel-main{flex:1;min-width:0}
+.media-upload{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:16px}
+.media-upload input{max-width:100%;font-size:11px;color:#aaa6a4}
+.media-upload .primary{min-width:145px}
+.asset-list{display:grid;gap:7px;margin-top:16px}
+.asset-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid #34313a;border-radius:8px;background:#121116}
+.asset-row>span:first-child{display:grid;gap:4px;min-width:0}
+.asset-row strong{font-size:11px;overflow-wrap:anywhere}
+.asset-row small{font:9px 'DM Mono',monospace;color:#8e8987}
+.asset-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
+@media(max-width:600px){.media-upload{align-items:stretch;flex-direction:column}.media-upload .primary{width:100%}.asset-row{align-items:flex-start}.asset-actions{gap:8px}}

@@ -4,6 +4,7 @@ type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
 type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
+type Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
 class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
 const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
   {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
@@ -41,6 +42,10 @@ export default function App(){
   const [events,setEvents]=useState<JobEvent[]>([]);
   const [eventsFor,setEventsFor]=useState<string|null>(null);
   const [activityOpen,setActivityOpen]=useState(false);
+  const [selectedFile,setSelectedFile]=useState<File|null>(null);
+  const [uploadBusy,setUploadBusy]=useState(false);
+  const [uploadError,setUploadError]=useState("");
+  const [assets,setAssets]=useState<Asset[]>([]);
   const [requestKey,setRequestKey]=useState(()=>{
     const saved=sessionStorage.getItem("rf_test_job_idempotency");
     if(saved)return saved;
@@ -54,6 +59,13 @@ export default function App(){
       setStatus(health.database==="connected"?"Connected":"Unavailable");
     }).catch(()=>{setSession({authenticated:false});setStatus("Unavailable");});
   },[]);
+
+  async function loadAssets(){
+    try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}
+  }
+  useEffect(()=>{
+    if(session?.authenticated&&selected&&selected!=="CREATE")void loadAssets();
+  },[session?.authenticated,selected]);
 
   async function loadJobs(){
     try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
@@ -90,6 +102,30 @@ export default function App(){
     try{await api("/api/jobs/"+id+"/"+action,{method:"POST"});await loadJobs();}
     catch(e){setJobsError(errorMessage(e,"Job action failed."));}
     finally{setJobBusy(false);}
+  }
+  async function uploadFile(){
+    if(!selectedFile||!selected||selected==="CREATE")return;
+    setUploadBusy(true);setUploadError("");
+    try{
+      const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
+      const projectId=projectResult.project.id as string;
+      const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
+      const uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile});
+      if(!uploaded.ok)throw new Error("Upload failed. Please try again.");
+      await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});
+      setSelectedFile(null);
+      const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
+      await loadAssets();
+    }catch(e){setUploadError(errorMessage(e,"Upload failed."));}
+    finally{setUploadBusy(false);}
+  }
+  async function downloadAsset(id:string){
+    try{const result=await api("/api/assets/"+id+"/download-url");window.open(result.download.url,"_blank","noopener,noreferrer");}
+    catch(e){setUploadError(errorMessage(e,"Could not prepare download."));}
+  }
+  async function deleteAsset(id:string){
+    try{await api("/api/assets/"+id,{method:"DELETE"});await loadAssets();}
+    catch(e){setUploadError(errorMessage(e,"Could not delete media."));}
   }
   async function showEvents(id:string){
     if(eventsFor===id){setEventsFor(null);return;}
@@ -131,8 +167,19 @@ export default function App(){
     </section>
 
     {selected&&<section className="selection-panel">
-      <div><p className="eyebrow">{selected}</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div>
-      <span className="coming-soon">Coming soon</span>
+      <div className="media-panel-main">
+        <p className="eyebrow">{selected}</p>
+        <h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2>
+        {selected!=="CREATE"&&<div className="media-upload">
+          <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>setSelectedFile(e.target.files?.[0]||null)} disabled={uploadBusy}/>
+          <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
+        </div>}
+        {uploadError&&<p className="error" role="alert">{uploadError}</p>}
+        {selected!=="CREATE"&&assets.length>0&&<div className="asset-list">{assets.map(asset=><div className="asset-row" key={asset.id}>
+          <span><strong>{asset.original_filename||"Media file"}</strong><small>{asset.upload_status==="ready"?"Ready":readable(asset.upload_status)}</small></span>
+          <span className="asset-actions">{asset.upload_status==="ready"&&<button className="text-action" onClick={()=>void downloadAsset(asset.id)}>Open</button>}<button className="text-action danger-action" onClick={()=>void deleteAsset(asset.id)}>Delete</button></span>
+        </div>)}</div>}
+      </div>
       <button className="quiet" onClick={()=>setSelected(null)} aria-label="Close">×</button>
     </section>}
 
