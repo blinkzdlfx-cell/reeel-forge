@@ -140,6 +140,7 @@ export default function App(){
       if(checkpoint){
         if(file.name!==checkpoint.filename||file.size!==checkpoint.size||file.lastModified!==checkpoint.lastModified)throw new Error("This is not the same file. Select the original file to resume safely.");
         const server=await api("/api/assets/"+checkpoint.assetId+"/parts?upload_id="+encodeURIComponent(checkpoint.uploadId));
+        if(server.completed){await removeUploadCheckpoint(checkpoint.assetId);setCheckpoints(await listUploadCheckpoints());setUploadProgress({phase:"complete",loaded:file.size,total:file.size,percent:100});setSelectedFile(null);setResumeTarget(null);await loadAssets();return;}
         const serverParts=Array.isArray(server.parts)?server.parts as Array<{part_number:number;etag:string;size:number}>:[];
         const confirmed:Array<{PartNumber:number;ETag:string}>=[];
         let confirmedBytes=0;
