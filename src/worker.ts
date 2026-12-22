@@ -110,7 +110,12 @@ function safeFilename(value:string) {
   const name=value.split(/[\\/]/).pop()||"upload";
   return name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,180)||"upload";
 }
-async function deleteStoredObject(s3:S3Client,bucket:string,key:string) {\n  const signedUrl=await getSignedUrl(s3,new DeleteObjectCommand({Bucket:bucket,Key:key}),{expiresIn:60});\n  const response=await fetch(signedUrl,{method:"DELETE"});\n  if(!response.ok)throw new Error("Object deletion failed with HTTP "+response.status);\n}\nasync function cleanupAbandonedUploads(env:Env) {
+async function deleteStoredObject(s3:S3Client,bucket:string,key:string) {
+  const signedUrl=await getSignedUrl(s3,new DeleteObjectCommand({Bucket:bucket,Key:key}),{expiresIn:60});
+  const response=await fetch(signedUrl,{method:"DELETE"});
+  if(!response.ok)throw new Error("Object deletion failed with HTTP "+response.status);
+}
+async function cleanupAbandonedUploads(env:Env) {
   const sql=neon(env.DATABASE_URL);
   const rows=await sql`select id,object_key,bucket_name from assets where upload_status in ('pending','uploading') and created_at < now()-interval '24 hours' order by created_at limit 25`;
   if(!rows.length)return;
@@ -227,6 +232,7 @@ async function route(request:Request,env:Env) {
       await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status) values(${assetId}::uuid,${projectId}::uuid,'original',${objectKey},${MEDIA_BUCKET},${filename},${contentType},${size},'uploading')`;
       try {
         const s3=storageClient(env);
+        await s3.send(new PutBucketCorsCommand({Bucket:MEDIA_BUCKET,CORSConfiguration:{CORSRules:[{AllowedOrigins:[url.origin],AllowedMethods:["PUT","GET","HEAD"],AllowedHeaders:["*"],ExposeHeaders:["ETag"],MaxAgeSeconds:3600}]}}));
         const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType});
         const uploadUrl=await getSignedUrl(s3,command,{expiresIn:900});
         return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{url:uploadUrl,method:"PUT",headers:{"Content-Type":contentType},expires_in:900}},201);
