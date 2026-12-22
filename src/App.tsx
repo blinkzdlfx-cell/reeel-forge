@@ -225,7 +225,7 @@ export default function App(){
               {uploadProgress&&<div className={`upload-progress ${uploadProgress.phase}`} role="status" aria-live="polite">
                 <div className="upload-progress-head">
                   <span className="upload-orbit"><i/></span>
-                  <span className="upload-progress-copy"><strong>{uploadProgress.phase==="preparing"?"Preparing upload":uploadProgress.phase==="uploading"?"Uploading your media":uploadProgress.phase==="verifying"?"Verifying file":uploadProgress.phase==="complete"?"Upload complete":"Upload interrupted"}</strong>
+                  <span className="upload-progress-copy"><strong>{uploadProgress.phase==="preparing"?"Preparing upload":uploadProgress.phase==="uploading"?"Uploading your media":uploadProgress.phase==="waiting"?"Connection lost":uploadProgress.phase==="resuming"?"Reconnecting":uploadProgress.phase==="verifying"?"Verifying file":uploadProgress.phase==="complete"?"Upload complete":"Upload interrupted"}</strong>
                     <small>{uploadProgress.phase==="uploading"?`${(uploadProgress.loaded/1024/1024).toFixed(1)} MB of ${(uploadProgress.total/1024/1024).toFixed(1)} MB`:uploadProgress.phase==="waiting"?"Connection lost — waiting to reconnect":uploadProgress.phase==="resuming"?"Connection restored — resuming upload":uploadProgress.phase==="complete"?"Your file is safely stored.":uploadProgress.phase==="failed"?"Your original file remains on your device.":uploadProgress.phase==="verifying"?"Checking the uploaded file…":"Getting secure storage ready…"}</small>
                   </span>
                   <strong className="upload-percent">{uploadProgress.phase==="preparing"?"":`${uploadProgress.percent}%`}</strong>
