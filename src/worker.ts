@@ -3,7 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 
 // Cloudflare Workers do not expose the browser DOMParser used by AWS SDK XML responses.
 Object.defineProperty(globalThis, "DOMParser", { value: DOMParser, configurable: true, writable: true });
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
@@ -253,13 +253,21 @@ async function route(request:Request,env:Env) {
       const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
       if(asset.upload_status!=="uploading")return json({error:"Upload is not active."},409);
       const s3=storageClient(env);
-      // Use a signed raw HEAD request: some S3-compatible responses cannot be
-      // deserialized reliably by the AWS SDK XML protocol inside Workers.
-      const headUrl=await getSignedUrl(s3,new HeadObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key)}),{expiresIn:60});
-      const headResponse=await fetch(headUrl,{method:"HEAD"});
-      if(headResponse.status===404)return json({error:"The uploaded file was not found in storage. Please try uploading again."},409);
-      if(!headResponse.ok)throw new Error("Storage verification failed with HTTP "+headResponse.status);
-      const uploadedSize=Number(headResponse.headers.get("content-length"));
+      // Verify with a one-byte ranged GET. Some S3-compatible endpoints reject
+      // signed HEAD requests even when the credential has object-read scope.
+      // A ranged GET confirms object readability without downloading the full video.
+      const verifyUrl=await getSignedUrl(s3,new GetObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),Range:"bytes=0-0"}),{expiresIn:60});
+      const verifyResponse=await fetch(verifyUrl,{method:"GET",headers:{Range:"bytes=0-0"}});
+      if(verifyResponse.status===404)return json({error:"The uploaded file was not found in storage. Please try uploading again."},409);
+      if(!verifyResponse.ok) {
+        const detail=(await verifyResponse.text().catch(()=> "")).slice(0,500);
+        logError("storage_verification_read_failed",new Error("Storage verification failed with HTTP "+verifyResponse.status),{http_status:verifyResponse.status,response_body:detail});
+        throw new Error("Storage verification failed with HTTP "+verifyResponse.status);
+      }
+      const contentRange=verifyResponse.headers.get("content-range")||"";
+      const rangeMatch=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(contentRange);
+      const uploadedSize=rangeMatch?Number(rangeMatch[1]):Number(verifyResponse.headers.get("content-length"));
+      await verifyResponse.body?.cancel().catch(()=>{});
       if(!Number.isSafeInteger(uploadedSize)||uploadedSize!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
       const updated=await sql`update assets set upload_status='ready',uploaded_at=now() where id=${asset.id}::uuid returning id,project_id,original_filename,mime_type,byte_size,created_at,uploaded_at`;
       return json({asset:{...updated[0],status:"ready"}});
