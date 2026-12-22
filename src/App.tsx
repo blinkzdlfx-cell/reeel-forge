@@ -66,8 +66,8 @@ export default function App(){
     try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}
   }
   useEffect(()=>{
-    if(session?.authenticated&&selected&&selected!=="CREATE")void loadAssets();
-  },[session?.authenticated,selected]);
+    if(session?.authenticated&&(view==="media"||(selected&&selected!=="CREATE")))void loadAssets();
+  },[session?.authenticated,selected,view]);
 
   async function loadJobs(){
     try{const result=await api("/api/jobs");setJobs(result.jobs||[]);setJobsError("");}
