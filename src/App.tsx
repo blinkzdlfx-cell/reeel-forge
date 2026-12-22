@@ -126,7 +126,7 @@ export default function App(){
         };
         xhr.onload=()=>{
           if(xhr.status>=200&&xhr.status<300){resolve();return;}
-          const detail=(xhr.responseText||"").replace(/<[^>]*>/g," ").replace(/\\s+/g," ").trim().slice(0,180);
+          const detail=(xhr.responseText||"").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,180);
           reject(new Error(`Storage rejected the upload (HTTP ${xhr.status}). ${detail||"Please retry the upload."}`));
         };
         xhr.onerror=()=>reject(new Error("Could not reach media storage. The connection was interrupted; please retry."));
