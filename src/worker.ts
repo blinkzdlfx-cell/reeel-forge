@@ -254,7 +254,7 @@ async function route(request:Request,env:Env) {
       if(!rows.length)return json({error:"Upload session not found or expired."},404);
       if(rows[0].upload_status==="ready")return json({completed:true,parts:[]});
       if(rows[0].upload_status!=="uploading"||!rows[0].upload_id||rows[0].upload_id!==uploadId)return json({error:"Upload session not found or expired."},404);
-      const parts:Array<{part_number:number;etag:string;size:number}>=[];let marker:number|undefined;
+      const parts:Array<{part_number:number;etag:string;size:number}>=[];let marker:string|undefined;
       for(let page=0;page<10;page++){
         const result=await storageClient(env).send(new ListPartsCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:uploadId,PartNumberMarker:marker}));
         for(const part of result.Parts||[])if(part.PartNumber&&part.ETag)parts.push({part_number:part.PartNumber,etag:part.ETag,size:Number(part.Size||0)});
