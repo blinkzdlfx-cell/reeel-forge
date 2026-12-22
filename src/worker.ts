@@ -3,7 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 
 // Cloudflare Workers do not expose the browser DOMParser used by AWS SDK XML responses.
 Object.defineProperty(globalThis, "DOMParser", { value: DOMParser, configurable: true, writable: true });
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
+import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
@@ -222,55 +222,45 @@ async function route(request:Request,env:Env) {
     }
     if(pathname==="/api/assets/upload-url"&&request.method==="POST") {
       const origin=request.headers.get("origin");if(origin&&origin!==url.origin)return json({error:"Invalid request origin."},403);
-      let body:{project_id?:string;filename?:string;content_type?:string;byte_size?:number};
-      try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
-      const projectId=String(body.project_id||"");const filename=safeFilename(String(body.filename||""));
-      const contentType=String(body.content_type||"").toLowerCase();const size=Number(body.byte_size);
-      if(!/^[0-9a-f-]{36}$/i.test(projectId)||!filename||!Number.isSafeInteger(size)||size<1||size>MAX_UPLOAD_BYTES)return json({error:"Invalid upload details or file exceeds the 5 GB single-upload limit."},400);
+      let body:{project_id?:string;filename?:string;content_type?:string;byte_size?:number};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+      const projectId=String(body.project_id||""),filename=safeFilename(String(body.filename||"")),contentType=String(body.content_type||"").toLowerCase(),size=Number(body.byte_size);
+      if(!/^[0-9a-f-]{36}$/i.test(projectId)||!filename||!Number.isSafeInteger(size)||size<1||size>MAX_UPLOAD_BYTES)return json({error:"Invalid upload details or file exceeds the 5 GB limit."},400);
       if(!(contentType.startsWith("video/")||contentType.startsWith("audio/")||contentType.startsWith("image/")))return json({error:"Only video, audio, and image files are supported."},415);
       const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
-      const project=await sql`select id from projects where id=${projectId}::uuid and owner_id=${OWNER_ID}::uuid and status='active' limit 1`;
-      if(!project.length)return json({error:"Project not found."},404);
-      const assetId=crypto.randomUUID();const ext=(filename.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,10)||"bin";
-      const objectKey=`projects/${projectId}/originals/${assetId}.${ext}`;
+      const project=await sql`select id from projects where id=${projectId}::uuid and owner_id=${OWNER_ID}::uuid and status='active' limit 1`;if(!project.length)return json({error:"Project not found."},404);
+      const assetId=crypto.randomUUID(),ext=(filename.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,10)||"bin",objectKey=`projects/${projectId}/originals/${assetId}.${ext}`;
       await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status) values(${assetId}::uuid,${projectId}::uuid,'original',${objectKey},${MEDIA_BUCKET},${filename},${contentType},${size},'uploading')`;
       try {
-        const s3=storageClient(env);
-        await s3.send(new PutBucketCorsCommand({Bucket:MEDIA_BUCKET,CORSConfiguration:{CORSRules:[{AllowedOrigins:[url.origin],AllowedMethods:["PUT","GET","HEAD"],AllowedHeaders:["*"],ExposeHeaders:["ETag"],MaxAgeSeconds:3600}]}}));
-        const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType});
-        const uploadUrl=await getSignedUrl(s3,command,{expiresIn:900});
-        return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{url:uploadUrl,method:"PUT",headers:{"Content-Type":contentType},expires_in:900}},201);
-      } catch(error) {
-        await sql`update assets set upload_status='failed' where id=${assetId}::uuid`;
-        throw error;
-      }
+        const s3=storageClient(env);await s3.send(new PutBucketCorsCommand({Bucket:MEDIA_BUCKET,CORSConfiguration:{CORSRules:[{AllowedOrigins:[url.origin],AllowedMethods:["PUT","GET","HEAD"],AllowedHeaders:["*"],ExposeHeaders:["ETag"],MaxAgeSeconds:3600}]}}));
+        const started=await s3.send(new CreateMultipartUploadCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType}));if(!started.UploadId)throw new Error("Storage did not return a multipart upload ID.");
+        await sql`update assets set upload_id=${started.UploadId} where id=${assetId}::uuid`;
+        return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{upload_id:started.UploadId,chunk_size:8388608}},201);
+      }catch(error){await sql`update assets set upload_status='failed' where id=${assetId}::uuid`;logError("storage_multipart_start_failed",error,{asset_id:assetId,stage:"create_multipart"});throw error;}
+    }
+    const partUrl=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/part-url$/i);
+    if(partUrl&&request.method==="POST"){
+      let body:{part_number?:number;upload_id?:string};try{body=await request.json() as typeof body}catch{return json({error:"Invalid request."},400)}
+      const n=Number(body.part_number);if(!Number.isInteger(n)||n<1||n>10000)return json({error:"Invalid part number."},400);
+      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${partUrl[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='uploading' and a.deleted_at is null limit 1`;
+      if(!rows.length||!rows[0].upload_id||rows[0].upload_id!==body.upload_id)return json({error:"Upload session not found or expired."},404);
+      const signed=await getSignedUrl(storageClient(env),new UploadPartCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:String(rows[0].upload_id),PartNumber:n}),{expiresIn:900});return json({url:signed});
     }
     const completeAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/complete$/i);
-    if(completeAsset&&request.method==="POST") {
+    if(completeAsset&&request.method==="POST"){
+      let body:{upload_id?:string;parts?:Array<{PartNumber:number;ETag:string}>};try{body=await request.json() as typeof body}catch{return json({error:"Invalid completion data."},400)}
+      if(!Array.isArray(body.parts)||!body.parts.length||body.parts.length>10000||body.parts.some(p=>!Number.isInteger(p.PartNumber)||p.PartNumber<1||typeof p.ETag!=="string"||!p.ETag))return json({error:"Invalid part list."},400);
       const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
-      const rows=await sql`select a.id,a.object_key,a.bucket_name,a.byte_size,a.upload_status from assets a join projects p on p.id=a.project_id where a.id=${completeAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
-      if(!rows.length)return json({error:"Asset not found."},404);
-      const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
-      if(asset.upload_status!=="uploading")return json({error:"Upload is not active."},409);
-      const s3=storageClient(env);
-      // Verify with a one-byte ranged GET. Some S3-compatible endpoints reject
-      // signed HEAD requests even when the credential has object-read scope.
-      // A ranged GET confirms object readability without downloading the full video.
-      const verifyUrl=await getSignedUrl(s3,new GetObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),Range:"bytes=0-0"}),{expiresIn:60});
-      const verifyResponse=await fetch(verifyUrl,{method:"GET",headers:{Range:"bytes=0-0"}});
-      if(verifyResponse.status===404)return json({error:"The uploaded file was not found in storage. Please try uploading again."},409);
-      if(!verifyResponse.ok) {
-        const detail=(await verifyResponse.text().catch(()=> "")).slice(0,500);
-        logError("storage_verification_read_failed",new Error("Storage verification failed with HTTP "+verifyResponse.status),{http_status:verifyResponse.status,response_body:detail});
-        throw new Error("Storage verification failed with HTTP "+verifyResponse.status);
-      }
-      const contentRange=verifyResponse.headers.get("content-range")||"";
-      const rangeMatch=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(contentRange);
-      const uploadedSize=rangeMatch?Number(rangeMatch[1]):Number(verifyResponse.headers.get("content-length"));
-      await verifyResponse.body?.cancel().catch(()=>{});
-      if(!Number.isSafeInteger(uploadedSize)||uploadedSize!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
-      const updated=await sql`update assets set upload_status='ready',uploaded_at=now() where id=${asset.id}::uuid returning id,project_id,original_filename,mime_type,byte_size,created_at,uploaded_at`;
-      return json({asset:{...updated[0],status:"ready"}});
+      const rows=await sql`select a.id,a.object_key,a.bucket_name,a.byte_size,a.upload_status,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${completeAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Asset not found."},404);const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
+      if(asset.upload_status!=="uploading"||!asset.upload_id||asset.upload_id!==body.upload_id)return json({error:"Upload session is not active."},409);
+      const parts=body.parts.sort((a,b)=>a.PartNumber-b.PartNumber).map(p=>({PartNumber:p.PartNumber,ETag:p.ETag}));
+      try{await storageClient(env).send(new CompleteMultipartUploadCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),UploadId:String(asset.upload_id),MultipartUpload:{Parts:parts}}));}
+      catch(error){logError("storage_multipart_complete_failed",error,{asset_id:String(asset.id),part_count:parts.length,stage:"complete_multipart"});throw error;}
+      const signed=await getSignedUrl(storageClient(env),new GetObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),Range:"bytes=0-0"}),{expiresIn:60}),check=await fetch(signed,{headers:{Range:"bytes=0-0"}});
+      if(!check.ok){const detail=(await check.text().catch(()=> "")).slice(0,400);logError("storage_verification_read_failed",new Error("Storage verification HTTP "+check.status),{asset_id:String(asset.id),http_status:check.status,response_body:detail});throw new Error("Storage verification failed with HTTP "+check.status);}
+      const cr=check.headers.get("content-range")||"",m=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(cr),actual=m?Number(m[1]):Number(check.headers.get("content-length"));await check.body?.cancel().catch(()=>{});
+      if(!Number.isSafeInteger(actual)||actual!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
+      const updated=await sql`update assets set upload_status='ready',uploaded_at=now(),upload_id=null where id=${asset.id}::uuid returning id,project_id,original_filename,mime_type,byte_size,created_at,uploaded_at`;return json({asset:{...updated[0],status:"ready"}});
     }
     if(pathname==="/api/assets"&&request.method==="GET") {
       const sql=neon(env.DATABASE_URL);await sql`insert into app_owner(id) values(${OWNER_ID}::uuid) on conflict(id) do nothing`;
