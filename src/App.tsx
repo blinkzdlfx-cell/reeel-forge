@@ -6,6 +6,7 @@ type View = "overview" | "media" | "activity";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
 type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
 type Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
+type UploadProgress = {phase:"preparing"|"uploading"|"verifying"|"complete"|"failed";loaded:number;total:number;percent:number};
 class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
 const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
   {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
@@ -46,6 +47,7 @@ export default function App(){
   const [selectedFile,setSelectedFile]=useState<File|null>(null);
   const [uploadBusy,setUploadBusy]=useState(false);
   const [uploadError,setUploadError]=useState("");
+  const [uploadProgress,setUploadProgress]=useState<UploadProgress|null>(null);
   const [assets,setAssets]=useState<Asset[]>([]);
   const [requestKey,setRequestKey]=useState(()=>{
     const saved=sessionStorage.getItem("rf_test_job_idempotency");
@@ -107,22 +109,40 @@ export default function App(){
   async function uploadFile(){
     if(!selectedFile||!selected||selected==="CREATE")return;
     setUploadBusy(true);setUploadError("");
+    setUploadProgress({phase:"preparing",loaded:0,total:selectedFile.size,percent:0});
     try{
       const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
       const projectId=projectResult.project.id as string;
       const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
-      let uploaded:Response;
-      try { uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile}); }
-      catch { throw new Error("Could not reach media storage. The browser blocked the upload or the connection was interrupted. Check storage CORS and try again."); }
-      if(!uploaded.ok) {
-        const detail=(await uploaded.text().catch(()=>"")).replace(/<[^>]*>/g," ").replace(/\\s+/g," ").trim().slice(0,180);
-        throw new Error(`Storage rejected the upload (HTTP ${uploaded.status}). ${detail||"Please retry the upload."}`);
-      }
+      setUploadProgress({phase:"uploading",loaded:0,total:selectedFile.size,percent:0});
+      await new Promise<void>((resolve,reject)=>{
+        const xhr=new XMLHttpRequest();
+        xhr.open("PUT",signed.upload.url);
+        Object.entries(signed.upload.headers||{}).forEach(([key,value])=>xhr.setRequestHeader(key,String(value)));
+        xhr.upload.onprogress=event=>{
+          if(!event.lengthComputable)return;
+          const percent=Math.min(100,Math.round(event.loaded/event.total*100));
+          setUploadProgress({phase:"uploading",loaded:event.loaded,total:event.total,percent});
+        };
+        xhr.onload=()=>{
+          if(xhr.status>=200&&xhr.status<300){resolve();return;}
+          const detail=(xhr.responseText||"").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,180);
+          reject(new Error(`Storage rejected the upload (HTTP ${xhr.status}). ${detail||"Please retry the upload."}`));
+        };
+        xhr.onerror=()=>reject(new Error("Could not reach media storage. The connection was interrupted; please retry."));
+        xhr.onabort=()=>reject(new Error("The upload was interrupted. Please retry."));
+        xhr.send(selectedFile);
+      });
+      setUploadProgress({phase:"verifying",loaded:selectedFile.size,total:selectedFile.size,percent:100});
       await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});
+      setUploadProgress({phase:"complete",loaded:selectedFile.size,total:selectedFile.size,percent:100});
       setSelectedFile(null);
       const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
       await loadAssets();
-    }catch(e){setUploadError(errorMessage(e,"Upload failed."));}
+    }catch(e){
+      setUploadProgress(current=>current?{...current,phase:"failed"}:null);
+      setUploadError(errorMessage(e,"Upload failed."));
+    }
     finally{setUploadBusy(false);}
   }
   async function downloadAsset(id:string){
@@ -186,8 +206,18 @@ export default function App(){
               <div className="panel-heading"><div><p className="eyebrow">{selected} WORKSPACE</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div><span className="workspace-state">{selected==="CREATE"?"IN DEVELOPMENT":"MEDIA INPUT"}</span></div>
               <p className="panel-description">{selected==="WATCH"?"Upload source media to prepare it for analysis. Video analysis and grounded timeline chat are not enabled yet.":selected==="EDIT"?"Add source media to your editing workspace. Editing plans and final rendering are not enabled yet.":"The creation workspace is being prepared. It will generate motion-graphics videos from an idea without requiring source footage."}</p>
               {selected!=="CREATE"&&<div className="media-upload">
-                <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>setSelectedFile(e.target.files?.[0]||null)} disabled={uploadBusy}/>
+                <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>{setSelectedFile(e.target.files?.[0]||null);setUploadProgress(null);setUploadError("");}} disabled={uploadBusy}/>
                 <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
+              </div>}
+              {uploadProgress&&<div className={`upload-progress ${uploadProgress.phase}`} role="status" aria-live="polite">
+                <div className="upload-progress-head">
+                  <span className="upload-orbit"><i/></span>
+                  <span className="upload-progress-copy"><strong>{uploadProgress.phase==="preparing"?"Preparing upload":uploadProgress.phase==="uploading"?"Uploading your media":uploadProgress.phase==="verifying"?"Verifying file":uploadProgress.phase==="complete"?"Upload complete":"Upload interrupted"}</strong>
+                    <small>{uploadProgress.phase==="uploading"?`${(uploadProgress.loaded/1024/1024).toFixed(1)} MB of ${(uploadProgress.total/1024/1024).toFixed(1)} MB`:uploadProgress.phase==="complete"?"Your file is safely stored.":uploadProgress.phase==="failed"?"Your original file remains on your device.":uploadProgress.phase==="verifying"?"Checking the uploaded file…":"Getting secure storage ready…"}</small>
+                  </span>
+                  <strong className="upload-percent">{uploadProgress.phase==="preparing"?"":`${uploadProgress.percent}%`}</strong>
+                </div>
+                <div className="upload-meter"><span style={{width:`${uploadProgress.percent}%`}}/></div>
               </div>}
               {uploadError&&<p className="error" role="alert">{uploadError}</p>}
               {selected!=="CREATE"&&assets.length>0&&<div className="asset-list">{assets.map(asset=><div className="asset-row" key={asset.id}>
