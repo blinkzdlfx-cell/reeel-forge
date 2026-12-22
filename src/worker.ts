@@ -1,5 +1,5 @@
 import { neon } from "@neondatabase/serverless";
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
@@ -104,11 +104,16 @@ async function recoverJobs(env:Env) {
 
 function storageClient(env:Env) {
   if(!env.AWS_ACCESS_KEY_ID||!env.AWS_SECRET_ACCESS_KEY||!env.AWS_ENDPOINT_URL_S3)throw new Error("Private media storage is not configured.");
-  return new S3Client({region:env.AWS_REGION||"eu-central-1",endpoint:env.AWS_ENDPOINT_URL_S3,forcePathStyle:true,credentials:{accessKeyId:env.AWS_ACCESS_KEY_ID,secretAccessKey:env.AWS_SECRET_ACCESS_KEY}});
+  return new S3Client({region:env.AWS_REGION||"eu-central-1",endpoint:env.AWS_ENDPOINT_URL_S3,forcePathStyle:true,requestChecksumCalculation:"WHEN_REQUIRED",credentials:{accessKeyId:env.AWS_ACCESS_KEY_ID,secretAccessKey:env.AWS_SECRET_ACCESS_KEY}});
 }
 function safeFilename(value:string) {
   const name=value.split(/[\\/]/).pop()||"upload";
   return name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,180)||"upload";
+}
+async function deleteStoredObject(s3:S3Client,bucket:string,key:string) {
+  const signedUrl=await getSignedUrl(s3,new DeleteObjectCommand({Bucket:bucket,Key:key}),{expiresIn:60});
+  const response=await fetch(signedUrl,{method:"DELETE"});
+  if(!response.ok)throw new Error("Object deletion failed with HTTP "+response.status);
 }
 async function cleanupAbandonedUploads(env:Env) {
   const sql=neon(env.DATABASE_URL);
@@ -117,7 +122,7 @@ async function cleanupAbandonedUploads(env:Env) {
   const s3=storageClient(env);
   for(const asset of rows) {
     try {
-      await s3.send(new DeleteObjectCommand({Bucket:String(asset.bucket_name||MEDIA_BUCKET),Key:String(asset.object_key)}));
+      await deleteStoredObject(s3,String(asset.bucket_name||MEDIA_BUCKET),String(asset.object_key));
       await sql`update assets set upload_status='failed',deleted_at=now(),upload_id=null where id=${asset.id}::uuid and upload_status in ('pending','uploading')`;
     } catch(error) { logError("asset_cleanup_failed",error,{asset_id:String(asset.id)}); }
   }
@@ -227,6 +232,7 @@ async function route(request:Request,env:Env) {
       await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status) values(${assetId}::uuid,${projectId}::uuid,'original',${objectKey},${MEDIA_BUCKET},${filename},${contentType},${size},'uploading')`;
       try {
         const s3=storageClient(env);
+        await s3.send(new PutBucketCorsCommand({Bucket:MEDIA_BUCKET,CORSConfiguration:{CORSRules:[{AllowedOrigins:[url.origin],AllowedMethods:["PUT","GET","HEAD"],AllowedHeaders:["*"],ExposeHeaders:["ETag"],MaxAgeSeconds:3600}]}}));
         const command=new PutObjectCommand({Bucket:MEDIA_BUCKET,Key:objectKey,ContentType:contentType});
         const uploadUrl=await getSignedUrl(s3,command,{expiresIn:900});
         return json({asset:{id:assetId,project_id:projectId,filename,content_type:contentType,byte_size:size,status:"uploading"},upload:{url:uploadUrl,method:"PUT",headers:{"Content-Type":contentType},expires_in:900}},201);
@@ -268,7 +274,7 @@ async function route(request:Request,env:Env) {
       const rows=await sql`select a.id,a.object_key,a.bucket_name from assets a join projects p on p.id=a.project_id where a.id=${deleteAsset[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
       if(!rows.length)return json({error:"Asset not found."},404);
       const asset=rows[0];const s3=storageClient(env);
-      await s3.send(new DeleteObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key)}));
+      await deleteStoredObject(s3,String(asset.bucket_name),String(asset.object_key));
       await sql`update assets set upload_status='deleted',deleted_at=now(),upload_id=null where id=${asset.id}::uuid`;
       return json({deleted:true});
     }
