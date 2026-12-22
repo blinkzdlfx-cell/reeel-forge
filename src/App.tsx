@@ -6,7 +6,7 @@ type View = "overview" | "media" | "activity";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
 type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
 type Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
-type UploadProgress = {phase:"preparing"|"uploading"|"verifying"|"complete"|"failed";loaded:number;total:number;percent:number};
+type UploadProgress = {phase:"preparing"|"uploading"|"waiting"|"resuming"|"verifying"|"complete"|"failed";loaded:number;total:number;percent:number};
 class ApiError extends Error { requestId?:string; status:number; constructor(message:string,status:number,requestId?:string){super(message);this.name="ApiError";this.status=status;this.requestId=requestId;} }
 const products: {id:Product;label:string;title:string;description:string;number:string}[] = [
   {id:"WATCH",label:"UNDERSTAND",title:"Explore every moment",description:"Analyse a video and ask questions about what happens.",number:"01"},
@@ -106,43 +106,56 @@ export default function App(){
     catch(e){setJobsError(errorMessage(e,"Job action failed."));}
     finally{setJobBusy(false);}
   }
+  function waitForNetwork():Promise<void>{
+    if(navigator.onLine)return Promise.resolve();
+    setUploadProgress(current=>current?{...current,phase:"waiting"}:null);
+    return new Promise(resolve=>{const done=()=>{window.removeEventListener("online",done);resolve();};window.addEventListener("online",done,{once:true});});
+  }
+  async function putPart(url:string,blob:Blob,partNumber:number):Promise<string>{
+    return new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();xhr.open("PUT",url);xhr.timeout=120000;
+      xhr.onload=()=>{if(xhr.status>=200&&xhr.status<300){const etag=xhr.getResponseHeader("ETag");if(etag){resolve(etag);return;}reject(new Error("Part "+partNumber+" uploaded but storage did not expose its ETag. Check bucket CORS ExposeHeaders."));return;}reject(new Error("Storage rejected part "+partNumber+" with HTTP "+xhr.status+" at "+new URL(url).host+": "+(xhr.responseText||"").slice(0,160)));};
+      xhr.onerror=()=>reject(new Error("Network error on part "+partNumber+"; host="+new URL(url).host+"; online="+navigator.onLine+"; readyState="+xhr.readyState+"; status="+xhr.status));
+      xhr.ontimeout=()=>reject(new Error("Timed out uploading part "+partNumber+" to "+new URL(url).host));
+      xhr.onabort=()=>reject(new Error("Upload aborted on part "+partNumber));
+      xhr.send(blob);
+    });
+  }
   async function uploadFile(){
     if(!selectedFile||!selected||selected==="CREATE")return;
-    setUploadBusy(true);setUploadError("");
-    setUploadProgress({phase:"preparing",loaded:0,total:selectedFile.size,percent:0});
+    setUploadBusy(true);setUploadError("");setUploadProgress({phase:"preparing",loaded:0,total:selectedFile.size,percent:0});
     try{
       const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
       const projectId=projectResult.project.id as string;
       const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
-      setUploadProgress({phase:"uploading",loaded:0,total:selectedFile.size,percent:0});
-      await new Promise<void>((resolve,reject)=>{
-        const xhr=new XMLHttpRequest();
-        xhr.open("PUT",signed.upload.url);
-        Object.entries(signed.upload.headers||{}).forEach(([key,value])=>xhr.setRequestHeader(key,String(value)));
-        xhr.upload.onprogress=event=>{
-          if(!event.lengthComputable)return;
-          const percent=Math.min(100,Math.round(event.loaded/event.total*100));
-          setUploadProgress({phase:"uploading",loaded:event.loaded,total:event.total,percent});
-        };
-        xhr.onload=()=>{
-          if(xhr.status>=200&&xhr.status<300){resolve();return;}
-          const detail=(xhr.responseText||"").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,180);
-          reject(new Error(`Storage rejected the upload (HTTP ${xhr.status}). ${detail||"Please retry the upload."}`));
-        };
-        xhr.onerror=()=>reject(new Error("Could not reach media storage. The connection was interrupted; please retry."));
-        xhr.onabort=()=>reject(new Error("The upload was interrupted. Please retry."));
-        xhr.send(selectedFile);
-      });
+      const assetId=signed.asset.id as string,uploadId=signed.upload.upload_id as string,chunkSize=Number(signed.upload.chunk_size)||8388608,totalParts=Math.ceil(selectedFile.size/chunkSize);
+      const parts:Array<{PartNumber:number;ETag:string}>=[];let confirmedBytes=0;
+      for(let part=1;part<=totalParts;part++){
+        const blob=selectedFile.slice((part-1)*chunkSize,Math.min(part*chunkSize,selectedFile.size));let etag="";
+        for(let attempt=1;attempt<=8&&!etag;attempt++){
+          await waitForNetwork();
+          if(attempt>1)setUploadProgress({phase:"resuming",loaded:confirmedBytes,total:selectedFile.size,percent:Math.round(confirmedBytes/selectedFile.size*100)});
+          try{
+            const partTicket=await api("/api/assets/"+assetId+"/part-url",{method:"POST",body:JSON.stringify({upload_id:uploadId,part_number:part})});
+            etag=await putPart(partTicket.url,blob,part);
+          }catch(error){
+            const message=error instanceof Error?error.message:String(error);
+            const retryable=!navigator.onLine||/Network error|Timed out|HTTP 5\d\d|HTTP 408|HTTP 429/i.test(message);
+            if(!retryable||attempt===8)throw new Error("Upload stopped at part "+part+"/"+totalParts+" (attempt "+attempt+"): "+message);
+            setUploadProgress({phase:"waiting",loaded:confirmedBytes,total:selectedFile.size,percent:Math.round(confirmedBytes/selectedFile.size*100)});
+            if(!navigator.onLine)await waitForNetwork();
+            else await new Promise(resolve=>window.setTimeout(resolve,Math.min(1000*attempt,5000)));
+          }
+        }
+        parts.push({PartNumber:part,ETag:etag});confirmedBytes+=blob.size;
+        setUploadProgress({phase:"uploading",loaded:confirmedBytes,total:selectedFile.size,percent:Math.min(99,Math.round(confirmedBytes/selectedFile.size*100))});
+      }
       setUploadProgress({phase:"verifying",loaded:selectedFile.size,total:selectedFile.size,percent:100});
-      await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});
-      setUploadProgress({phase:"complete",loaded:selectedFile.size,total:selectedFile.size,percent:100});
-      setSelectedFile(null);
+      await api("/api/assets/"+assetId+"/complete",{method:"POST",body:JSON.stringify({upload_id:uploadId,parts})});
+      setUploadProgress({phase:"complete",loaded:selectedFile.size,total:selectedFile.size,percent:100});setSelectedFile(null);
       const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
       await loadAssets();
-    }catch(e){
-      setUploadProgress(current=>current?{...current,phase:"failed"}:null);
-      setUploadError(errorMessage(e,"Upload failed."));
-    }
+    }catch(e){setUploadProgress(current=>current?{...current,phase:"failed"}:null);setUploadError(errorMessage(e,"Upload failed."));}
     finally{setUploadBusy(false);}
   }
   async function downloadAsset(id:string){
@@ -213,7 +226,7 @@ export default function App(){
                 <div className="upload-progress-head">
                   <span className="upload-orbit"><i/></span>
                   <span className="upload-progress-copy"><strong>{uploadProgress.phase==="preparing"?"Preparing upload":uploadProgress.phase==="uploading"?"Uploading your media":uploadProgress.phase==="verifying"?"Verifying file":uploadProgress.phase==="complete"?"Upload complete":"Upload interrupted"}</strong>
-                    <small>{uploadProgress.phase==="uploading"?`${(uploadProgress.loaded/1024/1024).toFixed(1)} MB of ${(uploadProgress.total/1024/1024).toFixed(1)} MB`:uploadProgress.phase==="complete"?"Your file is safely stored.":uploadProgress.phase==="failed"?"Your original file remains on your device.":uploadProgress.phase==="verifying"?"Checking the uploaded file…":"Getting secure storage ready…"}</small>
+                    <small>{uploadProgress.phase==="uploading"?`${(uploadProgress.loaded/1024/1024).toFixed(1)} MB of ${(uploadProgress.total/1024/1024).toFixed(1)} MB`:uploadProgress.phase==="waiting"?"Connection lost — waiting to reconnect":uploadProgress.phase==="resuming"?"Connection restored — resuming upload":uploadProgress.phase==="complete"?"Your file is safely stored.":uploadProgress.phase==="failed"?"Your original file remains on your device.":uploadProgress.phase==="verifying"?"Checking the uploaded file…":"Getting secure storage ready…"}</small>
                   </span>
                   <strong className="upload-percent">{uploadProgress.phase==="preparing"?"":`${uploadProgress.percent}%`}</strong>
                 </div>
