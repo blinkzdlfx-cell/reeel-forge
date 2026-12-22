@@ -1,4 +1,8 @@
 import { neon } from "@neondatabase/serverless";
+import { DOMParser } from "@xmldom/xmldom";
+
+// Cloudflare Workers do not expose the browser DOMParser used by AWS SDK XML responses.
+Object.defineProperty(globalThis, "DOMParser", { value: DOMParser, configurable: true, writable: true });
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
