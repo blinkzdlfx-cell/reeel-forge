@@ -10,6 +10,10 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/health", "/api/*"]
   },
+  "vars": {
+    "AWS_ENDPOINT_URL_S3": "https://br-dry-credit-bhu2zj6p.storage.c-10.eu-central-1.aws.neon.tech",
+    "AWS_REGION": "eu-central-1"
+  },
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": true }, "traces": { "enabled": true, "head_sampling_rate": 0.1 } },
   "previews": {}
