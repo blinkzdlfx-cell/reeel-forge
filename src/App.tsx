@@ -43,7 +43,6 @@ export default function App(){
   const [simulateFailure,setSimulateFailure]=useState(false);
   const [events,setEvents]=useState<JobEvent[]>([]);
   const [eventsFor,setEventsFor]=useState<string|null>(null);
-  const [activityOpen,setActivityOpen]=useState(false);
   const [selectedFile,setSelectedFile]=useState<File|null>(null);
   const [uploadBusy,setUploadBusy]=useState(false);
   const [uploadError,setUploadError]=useState("");
