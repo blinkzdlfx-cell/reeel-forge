@@ -3,7 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 
 // Cloudflare Workers do not expose the browser DOMParser used by AWS SDK XML responses.
 Object.defineProperty(globalThis, "DOMParser", { value: DOMParser, configurable: true, writable: true });
-import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
+import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, ListPartsCommand, AbortMultipartUploadCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
@@ -244,6 +244,31 @@ async function route(request:Request,env:Env) {
       const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${partUrl[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='uploading' and a.deleted_at is null limit 1`;
       if(!rows.length||!rows[0].upload_id||rows[0].upload_id!==body.upload_id)return json({error:"Upload session not found or expired."},404);
       const signed=await getSignedUrl(storageClient(env),new UploadPartCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:String(rows[0].upload_id),PartNumber:n}),{expiresIn:900});return json({url:signed});
+    }
+    const listParts=pathname.match(/^\\/api\\/assets\\/([0-9a-f-]{36})\\/parts$/i);
+    if(listParts&&request.method==="GET"){
+      const uploadId=url.searchParams.get("upload_id")||"";
+      if(!uploadId)return json({error:"Upload session is required."},400);
+      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${listParts[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='uploading' and a.deleted_at is null limit 1`;
+      if(!rows.length||!rows[0].upload_id||rows[0].upload_id!==uploadId)return json({error:"Upload session not found or expired."},404);
+      const parts:Array<{part_number:number;etag:string;size:number}>=[];let marker:number|undefined;
+      for(let page=0;page<10;page++){
+        const result=await storageClient(env).send(new ListPartsCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:uploadId,PartNumberMarker:marker}));
+        for(const part of result.Parts||[])if(part.PartNumber&&part.ETag)parts.push({part_number:part.PartNumber,etag:part.ETag,size:Number(part.Size||0)});
+        if(!result.IsTruncated)break;
+        marker=result.NextPartNumberMarker;
+        if(!marker)throw new Error("Storage returned an incomplete multipart part listing.");
+      }
+      return json({parts});
+    }
+    const abortUpload=pathname.match(/^\\/api\\/assets\\/([0-9a-f-]{36})\\/upload$/i);
+    if(abortUpload&&request.method==="DELETE"){
+      const sql=neon(env.DATABASE_URL),rows=await sql`select a.id,a.object_key,a.bucket_name,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${abortUpload[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='uploading' and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Unfinished upload not found."},404);
+      const asset=rows[0];
+      if(asset.upload_id)await storageClient(env).send(new AbortMultipartUploadCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),UploadId:String(asset.upload_id)}));
+      await sql`update assets set upload_status='failed',upload_id=null where id=${asset.id}::uuid`;
+      return json({discarded:true});
     }
     const completeAsset=pathname.match(/^\/api\/assets\/([0-9a-f-]{36})\/complete$/i);
     if(completeAsset&&request.method==="POST"){
