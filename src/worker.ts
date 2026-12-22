@@ -121,11 +121,12 @@ async function deleteStoredObject(s3:S3Client,bucket:string,key:string) {
 }
 async function cleanupAbandonedUploads(env:Env) {
   const sql=neon(env.DATABASE_URL);
-  const rows=await sql`select id,object_key,bucket_name from assets where upload_status in ('pending','uploading') and created_at < now()-interval '24 hours' order by created_at limit 25`;
+  const rows=await sql`select id,object_key,bucket_name,upload_id from assets where upload_status in ('pending','uploading') and created_at < now()-interval '24 hours' order by created_at limit 25`;
   if(!rows.length)return;
   const s3=storageClient(env);
   for(const asset of rows) {
     try {
+      if(asset.upload_id)await s3.send(new AbortMultipartUploadCommand({Bucket:String(asset.bucket_name||MEDIA_BUCKET),Key:String(asset.object_key),UploadId:String(asset.upload_id)}));
       await deleteStoredObject(s3,String(asset.bucket_name||MEDIA_BUCKET),String(asset.object_key));
       await sql`update assets set upload_status='failed',deleted_at=now(),upload_id=null where id=${asset.id}::uuid and upload_status in ('pending','uploading')`;
     } catch(error) { logError("asset_cleanup_failed",error,{asset_id:String(asset.id)}); }
@@ -249,8 +250,10 @@ async function route(request:Request,env:Env) {
     if(listParts&&request.method==="GET"){
       const uploadId=url.searchParams.get("upload_id")||"";
       if(!uploadId)return json({error:"Upload session is required."},400);
-      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id from assets a join projects p on p.id=a.project_id where a.id=${listParts[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.upload_status='uploading' and a.deleted_at is null limit 1`;
-      if(!rows.length||!rows[0].upload_id||rows[0].upload_id!==uploadId)return json({error:"Upload session not found or expired."},404);
+      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id,a.upload_status from assets a join projects p on p.id=a.project_id where a.id=${listParts[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
+      if(!rows.length)return json({error:"Upload session not found or expired."},404);
+      if(rows[0].upload_status==="ready")return json({completed:true,parts:[]});
+      if(rows[0].upload_status!=="uploading"||!rows[0].upload_id||rows[0].upload_id!==uploadId)return json({error:"Upload session not found or expired."},404);
       const parts:Array<{part_number:number;etag:string;size:number}>=[];let marker:number|undefined;
       for(let page=0;page<10;page++){
         const result=await storageClient(env).send(new ListPartsCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:uploadId,PartNumberMarker:marker}));
