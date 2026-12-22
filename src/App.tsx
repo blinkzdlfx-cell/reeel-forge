@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { hashUploadChunk, listUploadCheckpoints, removeUploadCheckpoint, requestPersistentStorage, saveUploadCheckpoint, type UploadCheckpoint } from "./upload-checkpoints";
 
 type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
@@ -49,6 +50,8 @@ export default function App(){
   const [uploadError,setUploadError]=useState("");
   const [uploadProgress,setUploadProgress]=useState<UploadProgress|null>(null);
   const [assets,setAssets]=useState<Asset[]>([]);
+  const [checkpoints,setCheckpoints]=useState<UploadCheckpoint[]>([]);
+  const [resumeTarget,setResumeTarget]=useState<UploadCheckpoint|null>(null);
   const [requestKey,setRequestKey]=useState(()=>{
     const saved=sessionStorage.getItem("rf_test_job_idempotency");
     if(saved)return saved;
@@ -66,6 +69,10 @@ export default function App(){
   async function loadAssets(){
     try{const result=await api("/api/assets");setAssets(result.assets||[]);}catch(e){setUploadError(errorMessage(e,"Could not load media."));}
   }
+  async function loadCheckpoints(){
+    try{setCheckpoints(await listUploadCheckpoints());}catch(e){setUploadError(errorMessage(e,"Could not load saved uploads."));}
+  }
+  useEffect(()=>{if(session?.authenticated)void loadCheckpoints();},[session?.authenticated]);
   useEffect(()=>{
     if(session?.authenticated&&(view==="media"||(selected&&selected!=="CREATE")))void loadAssets();
   },[session?.authenticated,selected,view]);
@@ -123,40 +130,99 @@ export default function App(){
   }
   async function uploadFile(){
     if(!selectedFile||!selected||selected==="CREATE")return;
-    setUploadBusy(true);setUploadError("");setUploadProgress({phase:"preparing",loaded:0,total:selectedFile.size,percent:0});
+    await transferFile(selectedFile);
+  }
+  async function transferFile(file:File,existing?:UploadCheckpoint){
+    setUploadBusy(true);setUploadError("");setUploadProgress({phase:"preparing",loaded:0,total:file.size,percent:0});
+    let checkpoint=existing;
     try{
-      const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
-      const projectId=projectResult.project.id as string;
-      const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
-      const assetId=signed.asset.id as string,uploadId=signed.upload.upload_id as string,chunkSize=Number(signed.upload.chunk_size)||8388608,totalParts=Math.ceil(selectedFile.size/chunkSize);
-      const parts:Array<{PartNumber:number;ETag:string}>=[];let confirmedBytes=0;
-      for(let part=1;part<=totalParts;part++){
-        const blob=selectedFile.slice((part-1)*chunkSize,Math.min(part*chunkSize,selectedFile.size));let etag="";
-        for(let attempt=1;attempt<=8&&!etag;attempt++){
-          await waitForNetwork();
-          if(attempt>1)setUploadProgress({phase:"resuming",loaded:confirmedBytes,total:selectedFile.size,percent:Math.round(confirmedBytes/selectedFile.size*100)});
-          try{
-            const partTicket=await api("/api/assets/"+assetId+"/part-url",{method:"POST",body:JSON.stringify({upload_id:uploadId,part_number:part})});
-            etag=await putPart(partTicket.url,blob,part);
-          }catch(error){
-            const message=error instanceof Error?error.message:String(error);
-            const retryable=!navigator.onLine||/Network error|Timed out|HTTP 5\d\d|HTTP 408|HTTP 429/i.test(message);
-            if(!retryable||attempt===8)throw new Error("Upload stopped at part "+part+"/"+totalParts+" (attempt "+attempt+"): "+message);
-            setUploadProgress({phase:"waiting",loaded:confirmedBytes,total:selectedFile.size,percent:Math.round(confirmedBytes/selectedFile.size*100)});
-            if(!navigator.onLine)await waitForNetwork();
-            else await new Promise(resolve=>window.setTimeout(resolve,Math.min(1000*attempt,5000)));
-          }
+      await requestPersistentStorage();
+      if(checkpoint){
+        if(file.name!==checkpoint.filename||file.size!==checkpoint.size||file.lastModified!==checkpoint.lastModified)throw new Error("This is not the same file. Select the original file to resume safely.");
+        const server=await api("/api/assets/"+checkpoint.assetId+"/parts?upload_id="+encodeURIComponent(checkpoint.uploadId));
+        const serverParts=Array.isArray(server.parts)?server.parts as Array<{part_number:number;etag:string;size:number}>:[];
+        const confirmed:Array<{PartNumber:number;ETag:string}>=[];
+        let confirmedBytes=0;
+        for(const remote of serverParts){
+          const local=checkpoint.parts[String(remote.part_number)];
+          if(!local?.sha256)throw new Error("A stored part is missing its local verification checkpoint. Discard this upload and start again.");
+          const blob=file.slice((remote.part_number-1)*checkpoint.chunkSize,Math.min(remote.part_number*checkpoint.chunkSize,file.size));
+          if(blob.size!==remote.size||await hashUploadChunk(blob)!==local.sha256)throw new Error("The selected file does not match the saved upload. No more data was uploaded.");
+          confirmed.push({PartNumber:remote.part_number,ETag:remote.etag});confirmedBytes+=blob.size;
+          checkpoint.parts[String(remote.part_number)]={...local,etag:remote.etag};
         }
-        parts.push({PartNumber:part,ETag:etag});confirmedBytes+=blob.size;
-        setUploadProgress({phase:"uploading",loaded:confirmedBytes,total:selectedFile.size,percent:Math.min(99,Math.round(confirmedBytes/selectedFile.size*100))});
+        checkpoint.updatedAt=Date.now();await saveUploadCheckpoint(checkpoint);
+        setUploadProgress({phase:"resuming",loaded:confirmedBytes,total:file.size,percent:Math.round(confirmedBytes/file.size*100)});
+        const confirmedNumbers=new Set(confirmed.map(p=>p.PartNumber));
+        for(let part=1;part<=checkpoint.totalParts;part++){
+          if(confirmedNumbers.has(part))continue;
+          const blob=file.slice((part-1)*checkpoint.chunkSize,Math.min(part*checkpoint.chunkSize,file.size));
+          const sha256=await hashUploadChunk(blob),saved=checkpoint.parts[String(part)];
+          if(saved&&saved.sha256!==sha256)throw new Error("The selected file does not match the saved upload. No more data was uploaded.");
+          checkpoint.parts[String(part)]={sha256,size:blob.size,etag:null};checkpoint.updatedAt=Date.now();await saveUploadCheckpoint(checkpoint);
+          let etag="";
+          for(let attempt=1;attempt<=8&&!etag;attempt++){
+            await waitForNetwork();
+            try{
+              const ticket=await api("/api/assets/"+checkpoint.assetId+"/part-url",{method:"POST",body:JSON.stringify({upload_id:checkpoint.uploadId,part_number:part})});
+              etag=await putPart(ticket.url,blob,part);
+            }catch(error){
+              const message=error instanceof Error?error.message:String(error),retryable=!navigator.onLine||/Network error|Timed out|HTTP 5\\d\\d|HTTP 408|HTTP 429/i.test(message);
+              if(!retryable||attempt===8)throw new Error("Upload stopped at part "+part+"/"+checkpoint.totalParts+" (attempt "+attempt+"): "+message);
+              setUploadProgress({phase:"waiting",loaded:confirmedBytes,total:file.size,percent:Math.round(confirmedBytes/file.size*100)});
+              if(!navigator.onLine)await waitForNetwork();else await new Promise(resolve=>window.setTimeout(resolve,Math.min(1000*attempt,5000)));
+            }
+          }
+          checkpoint.parts[String(part)]={sha256,size:blob.size,etag};checkpoint.updatedAt=Date.now();await saveUploadCheckpoint(checkpoint);
+          confirmed.push({PartNumber:part,ETag:etag});confirmedBytes+=blob.size;
+          setUploadProgress({phase:"uploading",loaded:confirmedBytes,total:file.size,percent:Math.min(99,Math.round(confirmedBytes/file.size*100))});
+        }
+        const completionParts=confirmed.sort((a,b)=>a.PartNumber-b.PartNumber);
+        setUploadProgress({phase:"verifying",loaded:file.size,total:file.size,percent:100});
+        await api("/api/assets/"+checkpoint.assetId+"/complete",{method:"POST",body:JSON.stringify({upload_id:checkpoint.uploadId,parts:completionParts})});
+        await removeUploadCheckpoint(checkpoint.assetId);setCheckpoints(await listUploadCheckpoints());
+      }else{
+        const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:file.name})});
+        const projectId=projectResult.project.id as string;
+        const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:file.name,content_type:file.type||"application/octet-stream",byte_size:file.size})});
+        const assetId=signed.asset.id as string,uploadId=signed.upload.upload_id as string,chunkSize=Number(signed.upload.chunk_size)||8388608,totalParts=Math.ceil(file.size/chunkSize);
+        checkpoint={assetId,uploadId,projectId,filename:file.name,size:file.size,lastModified:file.lastModified,mimeType:file.type||"application/octet-stream",chunkSize,totalParts,parts:{},createdAt:Date.now(),updatedAt:Date.now()};
+        await saveUploadCheckpoint(checkpoint);setCheckpoints(await listUploadCheckpoints());
+        const parts:Array<{PartNumber:number;ETag:string}>=[];let confirmedBytes=0;
+        for(let part=1;part<=totalParts;part++){
+          const blob=file.slice((part-1)*chunkSize,Math.min(part*chunkSize,file.size)),sha256=await hashUploadChunk(blob);
+          checkpoint.parts[String(part)]={sha256,size:blob.size,etag:null};checkpoint.updatedAt=Date.now();await saveUploadCheckpoint(checkpoint);
+          let etag="";
+          for(let attempt=1;attempt<=8&&!etag;attempt++){
+            await waitForNetwork();
+            if(attempt>1)setUploadProgress({phase:"resuming",loaded:confirmedBytes,total:file.size,percent:Math.round(confirmedBytes/file.size*100)});
+            try{
+              const ticket=await api("/api/assets/"+assetId+"/part-url",{method:"POST",body:JSON.stringify({upload_id:uploadId,part_number:part})});
+              etag=await putPart(ticket.url,blob,part);
+            }catch(error){
+              const message=error instanceof Error?error.message:String(error),retryable=!navigator.onLine||/Network error|Timed out|HTTP 5\\d\\d|HTTP 408|HTTP 429/i.test(message);
+              if(!retryable||attempt===8)throw new Error("Upload stopped at part "+part+"/"+totalParts+" (attempt "+attempt+"): "+message);
+              setUploadProgress({phase:"waiting",loaded:confirmedBytes,total:file.size,percent:Math.round(confirmedBytes/file.size*100)});
+              if(!navigator.onLine)await waitForNetwork();else await new Promise(resolve=>window.setTimeout(resolve,Math.min(1000*attempt,5000)));
+            }
+          }
+          checkpoint.parts[String(part)]={sha256,size:blob.size,etag};checkpoint.updatedAt=Date.now();await saveUploadCheckpoint(checkpoint);
+          parts.push({PartNumber:part,ETag:etag});confirmedBytes+=blob.size;
+          setUploadProgress({phase:"uploading",loaded:confirmedBytes,total:file.size,percent:Math.min(99,Math.round(confirmedBytes/file.size*100))});
+        }
+        setUploadProgress({phase:"verifying",loaded:file.size,total:file.size,percent:100});
+        await api("/api/assets/"+assetId+"/complete",{method:"POST",body:JSON.stringify({upload_id:uploadId,parts})});
+        await removeUploadCheckpoint(assetId);setCheckpoints(await listUploadCheckpoints());
       }
-      setUploadProgress({phase:"verifying",loaded:selectedFile.size,total:selectedFile.size,percent:100});
-      await api("/api/assets/"+assetId+"/complete",{method:"POST",body:JSON.stringify({upload_id:uploadId,parts})});
-      setUploadProgress({phase:"complete",loaded:selectedFile.size,total:selectedFile.size,percent:100});setSelectedFile(null);
+      setUploadProgress({phase:"complete",loaded:file.size,total:file.size,percent:100});setSelectedFile(null);setResumeTarget(null);
       const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
       await loadAssets();
     }catch(e){setUploadProgress(current=>current?{...current,phase:"failed"}:null);setUploadError(errorMessage(e,"Upload failed."));}
     finally{setUploadBusy(false);}
+  }
+  async function discardUpload(assetId:string){
+    try{await api("/api/assets/"+assetId+"/upload",{method:"DELETE"});await removeUploadCheckpoint(assetId);setCheckpoints(await listUploadCheckpoints());await loadAssets();}
+    catch(e){setUploadError(errorMessage(e,"Could not discard this upload."));}
   }
   async function downloadAsset(id:string){
     try{const result=await api("/api/assets/"+id+"/download-url");window.open(result.download.url,"_blank","noopener,noreferrer");}
@@ -218,8 +284,8 @@ export default function App(){
             <div className="media-panel-main">
               <div className="panel-heading"><div><p className="eyebrow">{selected} WORKSPACE</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div><span className="workspace-state">{selected==="CREATE"?"IN DEVELOPMENT":"MEDIA INPUT"}</span></div>
               <p className="panel-description">{selected==="WATCH"?"Upload source media to prepare it for analysis. Video analysis and grounded timeline chat are not enabled yet.":selected==="EDIT"?"Add source media to your editing workspace. Editing plans and final rendering are not enabled yet.":"The creation workspace is being prepared. It will generate motion-graphics videos from an idea without requiring source footage."}</p>
-              {selected!=="CREATE"&&<div className="media-upload">
-                <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>{setSelectedFile(e.target.files?.[0]||null);setUploadProgress(null);setUploadError("");}} disabled={uploadBusy}/>
+              {selected!=="CREATE"&&{checkpoints.length>0&&<div className="asset-list"><p className="eyebrow">UNFINISHED UPLOADS</p>{checkpoints.map(cp=><div className="asset-row" key={cp.assetId}><span><strong>{cp.filename}</strong><small>{Object.values(cp.parts).filter(p=>p.etag).length} saved parts · {(cp.size/1024/1024).toFixed(1)} MB</small></span><span className="asset-actions"><button className="text-action" disabled={uploadBusy} onClick={()=>{setResumeTarget(cp);const picker=document.getElementById("media-file") as HTMLInputElement|null;picker?.click();}}>Resume</button><button className="text-action danger-action" disabled={uploadBusy} onClick={()=>void discardUpload(cp.assetId)}>Discard</button></span></div>)}</div>}<div className="media-upload">
+                <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>{const file=e.target.files?.[0]||null;setSelectedFile(file);setUploadProgress(null);setUploadError("");if(file&&resumeTarget)void transferFile(file,resumeTarget);}} disabled={uploadBusy}/>
                 <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
               </div>}
               {uploadProgress&&<div className={`upload-progress ${uploadProgress.phase}`} role="status" aria-live="polite">
