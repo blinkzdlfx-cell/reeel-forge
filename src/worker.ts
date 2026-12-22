@@ -265,7 +265,7 @@ async function route(request:Request,env:Env) {
         throw new Error("Storage verification failed with HTTP "+verifyResponse.status);
       }
       const contentRange=verifyResponse.headers.get("content-range")||"";
-      const rangeMatch=/^bytes\\s+\\d+-\\d+\\/(\\d+)$/i.exec(contentRange);
+      const rangeMatch=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(contentRange);
       const uploadedSize=rangeMatch?Number(rangeMatch[1]):Number(verifyResponse.headers.get("content-length"));
       await verifyResponse.body?.cancel().catch(()=>{});
       if(!Number.isSafeInteger(uploadedSize)||uploadedSize!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
