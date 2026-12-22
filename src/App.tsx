@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 type Product = "WATCH" | "EDIT" | "CREATE";
 type Mode = "automatic" | "guided" | "manual";
+type View = "overview" | "media" | "activity";
 type Job = {id:string;product:string;job_type:string;status:string;mode:string;stage:string|null;progress:number;attempt:number;max_attempts?:number;error_code?:string|null;created_at:string;cancel_requested_at?:string|null;last_checkpoint?:Record<string,unknown>};
 type JobEvent = {id:number;event_type:string;stage:string|null;safe_details:Record<string,unknown>;created_at:string};
 type Asset = {id:string;project_id:string;kind:string;original_filename:string|null;mime_type:string|null;byte_size:number;upload_status:string;created_at:string};
@@ -34,6 +35,7 @@ export default function App(){
   const [error,setError]=useState("");
   const [mode,setMode]=useState<Mode>("automatic");
   const [selected,setSelected]=useState<Product|null>(null);
+  const [view,setView]=useState<View>("overview");
   const [status,setStatus]=useState("Connecting");
   const [jobs,setJobs]=useState<Job[]>([]);
   const [jobsError,setJobsError]=useState("");
@@ -110,8 +112,13 @@ export default function App(){
       const projectResult=await api("/api/projects",{method:"POST",body:JSON.stringify({product:selected,title:selectedFile.name})});
       const projectId=projectResult.project.id as string;
       const signed=await api("/api/assets/upload-url",{method:"POST",body:JSON.stringify({project_id:projectId,filename:selectedFile.name,content_type:selectedFile.type||"application/octet-stream",byte_size:selectedFile.size})});
-      const uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile});
-      if(!uploaded.ok)throw new Error("Upload failed. Please try again.");
+      let uploaded:Response;
+      try { uploaded=await fetch(signed.upload.url,{method:"PUT",headers:signed.upload.headers,body:selectedFile}); }
+      catch { throw new Error("Could not reach media storage. The browser blocked the upload or the connection was interrupted. Check storage CORS and try again."); }
+      if(!uploaded.ok) {
+        const detail=(await uploaded.text().catch(()=>"")).replace(/<[^>]*>/g," ").replace(/\\s+/g," ").trim().slice(0,180);
+        throw new Error(`Storage rejected the upload (HTTP ${uploaded.status}). ${detail||"Please retry the upload."}`);
+      }
       await api("/api/assets/"+signed.asset.id+"/complete",{method:"POST"});
       setSelectedFile(null);
       const picker=document.getElementById("media-file") as HTMLInputElement|null;if(picker)picker.value="";
@@ -136,7 +143,8 @@ export default function App(){
   if(!session)return <main className="loading"><span className="brand-mark">R</span><span>{status}</span></main>;
   if(!session.authenticated)return <main className="auth-shell"><div className="auth-card">
     <div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div>
-    <p className="eyebrow">PRIVATE STUDIO</p><h1>Your video.<br/><em>Your vision.</em></h1>
+    <p className="eyebrow">PRIVATE CREATIVE WORKSPACE</p><h1>Make every<br/><em>frame matter.</em></h1>
+    <p className="auth-copy">A focused workspace for understanding, shaping and creating video.</p>
     <form onSubmit={signIn}><label htmlFor="password">Owner password</label><div className="password-field">
       <input id="password" type={showPassword?"text":"password"} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/>
       <button className="password-toggle" type="button" onClick={()=>setShowPassword(value=>!value)} aria-label={showPassword?"Hide password":"Show password"} aria-pressed={showPassword}>
@@ -148,66 +156,57 @@ export default function App(){
     <p className="tiny">Private access · Secure session</p>
   </div></main>;
 
+  const navItems: {id:View;label:string;icon:string}[]=[{id:"overview",label:"Overview",icon:"⌂"},{id:"media",label:"Media library",icon:"▤"},{id:"activity",label:"Activity",icon:"◷"}];
   return <main className="app-shell">
     <header className="topbar">
-      <div className="brand"><span className="brand-mark">R</span><span>REELFORGE</span></div>
+      <button className="brand brand-button" onClick={()=>{setView("overview");setSelected(null);}} aria-label="ReelForge overview"><span className="brand-mark">R</span><span>REELFORGE</span></button>
       <div className="top-actions"><span className="connection"><i/> {status}</span><button className="quiet" onClick={signOut}>Sign out</button></div>
     </header>
-
-    <section className="welcome">
-      <div><p className="eyebrow">YOUR CREATIVE WORKSPACE</p><h1>Make it <em>move.</em></h1></div>
-      <div className="mode-picker" aria-label="Working mode">{(["automatic","guided","manual"] as Mode[]).map(item=><button key={item} className={mode===item?"mode active":"mode"} onClick={()=>setMode(item)}>{item}</button>)}</div>
-    </section>
-
-    <section className="product-grid" aria-label="ReelForge products">
-      {products.map(p=><button className={selected===p.id?"product-card selected":"product-card"} key={p.id} onClick={()=>setSelected(p.id)}>
-        <div className="card-top"><span className="card-index">{p.number}</span><span className="arrow">↗</span></div>
-        <p className="eyebrow">{p.label}</p><h2>{p.id}</h2><h3>{p.title}</h3><p className="card-description">{p.description}</p>
-      </button>)}
-    </section>
-
-    {selected&&<section className="selection-panel">
-      <div className="media-panel-main">
-        <p className="eyebrow">{selected}</p>
-        <h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2>
-        {selected!=="CREATE"&&<div className="media-upload">
-          <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>setSelectedFile(e.target.files?.[0]||null)} disabled={uploadBusy}/>
-          <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
-        </div>}
-        {uploadError&&<p className="error" role="alert">{uploadError}</p>}
-        {selected!=="CREATE"&&assets.length>0&&<div className="asset-list">{assets.map(asset=><div className="asset-row" key={asset.id}>
-          <span><strong>{asset.original_filename||"Media file"}</strong><small>{asset.upload_status==="ready"?"Ready":readable(asset.upload_status)}</small></span>
-          <span className="asset-actions">{asset.upload_status==="ready"&&<button className="text-action" onClick={()=>void downloadAsset(asset.id)}>Open</button>}<button className="text-action danger-action" onClick={()=>void deleteAsset(asset.id)}>Delete</button></span>
-        </div>)}</div>}
+    <div className="workspace">
+      <aside className="sidebar">
+        <p className="side-label">WORKSPACE</p>
+        <nav aria-label="Main navigation">{navItems.map(item=><button key={item.id} className={view===item.id?"nav-item active":"nav-item"} onClick={()=>{setView(item.id);setSelected(null);}}><span className="nav-icon">{item.icon}</span>{item.label}{view===item.id&&<span className="nav-indicator"/>}</button>)}</nav>
+        <div className="sidebar-bottom"><span className="sidebar-status"><i/> SYSTEM ONLINE</span><span className="sidebar-version">REELFORGE STUDIO</span></div>
+      </aside>
+      <div className="workspace-main">
+        <div className="mobile-nav" aria-label="Main navigation">{navItems.map(item=><button key={item.id} className={view===item.id?"mobile-nav-item active":"mobile-nav-item"} onClick={()=>{setView(item.id);setSelected(null);}}>{item.label}</button>)}</div>
+        {view==="overview"&&<>
+          <section className="welcome">
+            <div><p className="eyebrow">YOUR CREATIVE WORKSPACE</p><h1>Good work starts<br/><em>with a clear frame.</em></h1><p className="welcome-copy">Choose a workspace to get started. Your original media stays untouched.</p></div>
+            <div className="mode-box"><span className="mode-caption">WORKING MODE</span><div className="mode-picker" aria-label="Working mode">{(["automatic","guided","manual"] as Mode[]).map(item=><button key={item} className={mode===item?"mode active":"mode"} onClick={()=>setMode(item)}>{item}</button>)}</div><small>{mode==="automatic"?"ReelForge handles the workflow.":mode==="guided"?"Review key decisions as you go.":"Stay in control of each step."}</small></div>
+          </section>
+          <div className="section-heading"><div><p className="eyebrow">YOUR TOOLS</p><h2>Choose a workspace</h2></div><span className="section-note">01 — 03</span></div>
+          <section className="product-grid" aria-label="ReelForge products">
+            {products.map(p=><button className={selected===p.id?"product-card selected":"product-card"} key={p.id} onClick={()=>setSelected(p.id)}>
+              <div className="card-top"><span className="card-index">{p.number} / WORKSPACE</span><span className="arrow">↗</span></div>
+              <p className="eyebrow">{p.label}</p><h2>{p.id}</h2><h3>{p.title}</h3><p className="card-description">{p.description}</p><span className="card-link">Open workspace <span>→</span></span>
+            </button>)}
+          </section>
+          {selected&&<section className="selection-panel">
+            <div className="media-panel-main">
+              <div className="panel-heading"><div><p className="eyebrow">{selected} WORKSPACE</p><h2>{selected==="WATCH"?"Video intelligence":selected==="EDIT"?"AI-assisted editing":"Motion graphics"}</h2></div><span className="workspace-state">{selected==="CREATE"?"IN DEVELOPMENT":"MEDIA INPUT"}</span></div>
+              <p className="panel-description">{selected==="WATCH"?"Upload source media to prepare it for analysis. Video analysis and grounded timeline chat are not enabled yet.":selected==="EDIT"?"Add source media to your editing workspace. Editing plans and final rendering are not enabled yet.":"The creation workspace is being prepared. It will generate motion-graphics videos from an idea without requiring source footage."}</p>
+              {selected!=="CREATE"&&<div className="media-upload">
+                <input id="media-file" type="file" accept="video/*,audio/*,image/*" onChange={e=>setSelectedFile(e.target.files?.[0]||null)} disabled={uploadBusy}/>
+                <button className="primary" disabled={!selectedFile||uploadBusy} onClick={()=>void uploadFile()}>{uploadBusy?"Uploading…":"Upload media"}<span>↗</span></button>
+              </div>}
+              {uploadError&&<p className="error" role="alert">{uploadError}</p>}
+              {selected!=="CREATE"&&assets.length>0&&<div className="asset-list">{assets.map(asset=><div className="asset-row" key={asset.id}>
+                <span><strong>{asset.original_filename||"Media file"}</strong><small>{asset.upload_status==="ready"?"Ready":readable(asset.upload_status)}</small></span>
+                <span className="asset-actions">{asset.upload_status==="ready"&&<button className="text-action" onClick={()=>void downloadAsset(asset.id)}>Open</button>}<button className="text-action danger-action" onClick={()=>void deleteAsset(asset.id)}>Delete</button></span>
+              </div>)}</div>}
+            </div>
+            <button className="quiet close-workspace" onClick={()=>setSelected(null)} aria-label="Close workspace">×</button>
+          </section>}
+          <section className="overview-bottom"><div><p className="eyebrow">RECENT ACTIVITY</p><h2>Processing overview</h2><p>Track jobs, retries and processing history.</p></div><button className="secondary" onClick={()=>setView("activity")}>View activity <span>→</span></button></section>
+          <div className="overview-jobs">{jobs.slice(0,3).length===0?<p className="empty-jobs">No processing activity yet.</p>:jobs.slice(0,3).map(job=><div className="mini-job" key={job.id}><span className="mini-job-name">{readable(job.job_type)}</span><span className={"job-status "+job.status}>{readable(job.status)}</span><span className="mini-job-time">{new Date(job.created_at).toLocaleDateString()}</span></div>)}</div>
+        </>}
+        {view==="media"&&<section className="page-section"><div className="page-title"><p className="eyebrow">YOUR FILES</p><h1>Media <em>library.</em></h1><p>Private source files and project media in one place.</p></div><div className="library-toolbar"><span>{assets.length} stored assets</span><button className="secondary" onClick={()=>{setView("overview");setSelected("WATCH");}}>Add media <span>↗</span></button></div>{assets.length===0?<div className="empty-library"><span className="empty-icon">▤</span><h2>Your library is ready</h2><p>Upload a video or audio file from WATCH or EDIT to see it here.</p><button className="secondary" onClick={()=>{setView("overview");setSelected("WATCH");}}>Go to WATCH <span>→</span></button></div>:<div className="library-grid">{assets.map(asset=><article className="library-card" key={asset.id}><div className="library-file-icon">▧</div><div className="library-file-info"><strong>{asset.original_filename||"Media file"}</strong><small>{(asset.byte_size/1024/1024).toFixed(1)} MB · {readable(asset.upload_status)}</small></div><div className="library-card-actions">{asset.upload_status==="ready"&&<button className="text-action" onClick={()=>void downloadAsset(asset.id)}>Open</button>}<button className="text-action danger-action" onClick={()=>void deleteAsset(asset.id)}>Delete</button></div></article>)}</div>}</section>}
+        {view==="activity"&&<section className="page-section"><div className="page-title"><p className="eyebrow">SYSTEM MONITOR</p><h1>Processing <em>activity.</em></h1><p>Review job status, progress, recovery attempts and event history.</p></div><div className="activity-toolbar"><label className="test-toggle"><input type="checkbox" checked={simulateFailure} onChange={e=>setSimulateFailure(e.target.checked)}/> Simulate one failure</label><button className="primary job-start" disabled={jobBusy} onClick={()=>void startTest()}>{jobBusy?"Working…":simulateFailure?"Run recovery test":"Run system test"}<span>↗</span></button></div>
+          {jobsError&&<p className="error" role="alert">{jobsError}</p>}
+          {jobs.length===0?<p className="empty-jobs">No activity yet.</p>:<div className="job-list">{jobs.map(job=><article className="job-item" key={job.id}><div className="job-title-row"><div><strong>{readable(job.job_type)}</strong><span className={"job-status "+job.status}>{readable(job.status)}</span></div><span className="job-attempt">{job.attempt}/{job.max_attempts||3}</span></div><div className="job-stage">{readable(job.stage||"queued")} · {job.progress}%</div><div className="progress-track"><span style={{width:job.progress+"%"}}/></div>{job.error_code&&<p className="error-code">{readable(job.error_code)}</p>}{job.cancel_requested_at&&<p className="error-code">Cancellation requested</p>}<div className="job-actions"><button className="text-action" onClick={()=>void showEvents(job.id)}>{eventsFor===job.id?"Hide history":"History"}</button>{(job.status==="queued"||job.status==="running")&&<button className="text-action danger-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"cancel")}>Cancel</button>}{job.status==="failed"&&job.attempt<(job.max_attempts||3)&&<button className="text-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"retry")}>Retry</button>}</div>{eventsFor===job.id&&<div className="event-list">{events.map(event=><div className="event-row" key={event.id}><span>{readable(event.event_type)}</span><span>{event.stage?readable(event.stage):""}</span><time>{new Date(event.created_at).toLocaleString()}</time></div>)}</div>}</article>)}</div>}
+        </section>}
+        <footer><span>REELFORGE <span className="muted">· PRIVATE STUDIO</span></span><span>Private media · Secure workspace</span></footer>
       </div>
-      <button className="quiet" onClick={()=>setSelected(null)} aria-label="Close">×</button>
-    </section>}
-
-    <section className="activity-section">
-      <button className="activity-toggle" onClick={()=>setActivityOpen(value=>!value)} aria-expanded={activityOpen}>
-        <span><span className="activity-dot"/><strong>Processing activity</strong><small>{jobs.length} jobs</small></span>
-        <span className="activity-chevron">{activityOpen?"−":"+"}</span>
-      </button>
-      {activityOpen&&<div className="activity-content">
-        <div className="activity-toolbar">
-          <label className="test-toggle"><input type="checkbox" checked={simulateFailure} onChange={e=>setSimulateFailure(e.target.checked)}/> Simulate one failure</label>
-          <button className="primary job-start" disabled={jobBusy} onClick={()=>void startTest()}>{jobBusy?"Working…":simulateFailure?"Run recovery test":"Run system test"}<span>↗</span></button>
-        </div>
-        {jobsError&&<p className="error" role="alert">{jobsError}</p>}
-        {jobs.length===0?<p className="empty-jobs">No activity yet.</p>:<div className="job-list">{jobs.map(job=><article className="job-item" key={job.id}>
-          <div className="job-title-row"><div><strong>{readable(job.job_type)}</strong><span className={"job-status "+job.status}>{readable(job.status)}</span></div><span className="job-attempt">{job.attempt}/{job.max_attempts||3}</span></div>
-          <div className="job-stage">{readable(job.stage||"queued")} · {job.progress}%</div><div className="progress-track"><span style={{width:job.progress+"%"}}/></div>
-          {job.error_code&&<p className="error-code">{readable(job.error_code)}</p>}
-          {job.cancel_requested_at&&<p className="error-code">Cancellation requested</p>}
-          <div className="job-actions"><button className="text-action" onClick={()=>void showEvents(job.id)}>{eventsFor===job.id?"Hide history":"History"}</button>
-            {(job.status==="queued"||job.status==="running")&&<button className="text-action danger-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"cancel")}>Cancel</button>}
-            {job.status==="failed"&&job.attempt<(job.max_attempts||3)&&<button className="text-action" disabled={jobBusy} onClick={()=>void jobAction(job.id,"retry")}>Retry</button>}
-          </div>
-          {eventsFor===job.id&&<div className="event-list">{events.map(event=><div className="event-row" key={event.id}><span>{readable(event.event_type)}</span><span>{event.stage?readable(event.stage):""}</span><time>{new Date(event.created_at).toLocaleString()}</time></div>)}</div>}
-        </article>)}</div>}
-      </div>}
-    </section>
-
-    <footer><span>REELFORGE <span className="muted">· PRIVATE STUDIO</span></span><span>Connected · Secure workspace</span></footer>
+    </div>
   </main>;
-}
