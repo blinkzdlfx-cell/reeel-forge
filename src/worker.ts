@@ -3,7 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 
 // Cloudflare Workers do not expose the browser DOMParser used by AWS SDK XML responses.
 Object.defineProperty(globalThis, "DOMParser", { value: DOMParser, configurable: true, writable: true });
-import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, ListPartsCommand, AbortMultipartUploadCommand, GetObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
+import { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, ListPartsCommand, AbortMultipartUploadCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, PutBucketCorsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 interface Env {
@@ -109,6 +109,17 @@ async function recoverJobs(env:Env) {
 function storageClient(env:Env) {
   if(!env.AWS_ACCESS_KEY_ID||!env.AWS_SECRET_ACCESS_KEY||!env.AWS_ENDPOINT_URL_S3)throw new Error("Private media storage is not configured.");
   return new S3Client({region:env.AWS_REGION||"eu-central-1",endpoint:env.AWS_ENDPOINT_URL_S3,forcePathStyle:true,requestChecksumCalculation:"WHEN_REQUIRED",credentials:{accessKeyId:env.AWS_ACCESS_KEY_ID,secretAccessKey:env.AWS_SECRET_ACCESS_KEY}});
+}
+async function storedObjectSize(s3:S3Client,bucket:string,key:string):Promise<number|null> {
+  try {
+    const result=await s3.send(new HeadObjectCommand({Bucket:bucket,Key:key}));
+    const size=Number(result.ContentLength);
+    return Number.isSafeInteger(size)&&size>=0?size:null;
+  } catch(error) {
+    const value=error as {$metadata?:{httpStatusCode?:number};name?:string};
+    if(value.$metadata?.httpStatusCode===404||value.name==="NotFound"||value.name==="NoSuchKey")return null;
+    throw error;
+  }
 }
 function safeFilename(value:string) {
   const name=value.split(/[\\/]/).pop()||"upload";
@@ -250,10 +261,17 @@ async function route(request:Request,env:Env) {
     if(listParts&&request.method==="GET"){
       const uploadId=url.searchParams.get("upload_id")||"";
       if(!uploadId)return json({error:"Upload session is required."},400);
-      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id,a.upload_status from assets a join projects p on p.id=a.project_id where a.id=${listParts[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
+      const sql=neon(env.DATABASE_URL),rows=await sql`select a.object_key,a.bucket_name,a.upload_id,a.upload_status,a.byte_size from assets a join projects p on p.id=a.project_id where a.id=${listParts[1]}::uuid and p.owner_id=${OWNER_ID}::uuid and a.deleted_at is null limit 1`;
       if(!rows.length)return json({error:"Upload session not found or expired."},404);
       if(rows[0].upload_status==="ready")return json({completed:true,parts:[]});
       if(rows[0].upload_status!=="uploading"||!rows[0].upload_id||rows[0].upload_id!==uploadId)return json({error:"Upload session not found or expired."},404);
+      const s3=storageClient(env);
+      const storedSize=await storedObjectSize(s3,String(rows[0].bucket_name),String(rows[0].object_key));
+      if(storedSize!==null) {
+        if(storedSize!==Number(rows[0].byte_size))return json({error:"Stored file size does not match the selected file."},409);
+        await sql`update assets set upload_status='ready',uploaded_at=coalesce(uploaded_at,now()),upload_id=null where id=${listParts[1]}::uuid and upload_status='uploading'`;
+        return json({completed:true,parts:[]});
+      }
       const parts:Array<{part_number:number;etag:string;size:number}>=[];let marker:string|undefined;
       for(let page=0;page<10;page++){
         const result=await storageClient(env).send(new ListPartsCommand({Bucket:String(rows[0].bucket_name),Key:String(rows[0].object_key),UploadId:uploadId,PartNumberMarker:marker}));
@@ -282,12 +300,23 @@ async function route(request:Request,env:Env) {
       if(!rows.length)return json({error:"Asset not found."},404);const asset=rows[0];if(asset.upload_status==="ready")return json({asset:{id:asset.id,status:"ready",byte_size:asset.byte_size}});
       if(asset.upload_status!=="uploading"||!asset.upload_id||asset.upload_id!==body.upload_id)return json({error:"Upload session is not active."},409);
       const parts=body.parts.sort((a,b)=>a.PartNumber-b.PartNumber).map(p=>({PartNumber:p.PartNumber,ETag:p.ETag}));
-      try{await storageClient(env).send(new CompleteMultipartUploadCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),UploadId:String(asset.upload_id),MultipartUpload:{Parts:parts}}));}
-      catch(error){logError("storage_multipart_complete_failed",error,{asset_id:String(asset.id),part_count:parts.length,stage:"complete_multipart"});throw error;}
-      const signed=await getSignedUrl(storageClient(env),new GetObjectCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),Range:"bytes=0-0"}),{expiresIn:60}),check=await fetch(signed,{headers:{Range:"bytes=0-0"}});
-      if(!check.ok){const detail=(await check.text().catch(()=> "")).slice(0,400);logError("storage_verification_read_failed",new Error("Storage verification HTTP "+check.status),{asset_id:String(asset.id),http_status:check.status,response_body:detail});throw new Error("Storage verification failed with HTTP "+check.status);}
-      const cr=check.headers.get("content-range")||"",m=/^bytes\s+\d+-\d+\/(\d+)$/i.exec(cr),actual=m?Number(m[1]):Number(check.headers.get("content-length"));await check.body?.cancel().catch(()=>{});
-      if(!Number.isSafeInteger(actual)||actual!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
+      const s3=storageClient(env);
+      let actual=await storedObjectSize(s3,String(asset.bucket_name),String(asset.object_key));
+      if(actual===null) {
+        try {
+          await s3.send(new CompleteMultipartUploadCommand({Bucket:String(asset.bucket_name),Key:String(asset.object_key),UploadId:String(asset.upload_id),MultipartUpload:{Parts:parts}}));
+        } catch(error) {
+          // A previous completion may have succeeded even if its verification response was lost.
+          actual=await storedObjectSize(s3,String(asset.bucket_name),String(asset.object_key));
+          if(actual===null) {
+            logError("storage_multipart_complete_failed",error,{asset_id:String(asset.id),part_count:parts.length,stage:"complete_multipart"});
+            throw error;
+          }
+        }
+        if(actual===null)actual=await storedObjectSize(s3,String(asset.bucket_name),String(asset.object_key));
+      }
+      if(actual===null)throw new Error("Storage verification failed: completed object was not found.");
+      if(actual!==Number(asset.byte_size))return json({error:"Uploaded file size does not match the selected file."},409);
       const updated=await sql`update assets set upload_status='ready',uploaded_at=now(),upload_id=null where id=${asset.id}::uuid returning id,project_id,original_filename,mime_type,byte_size,created_at,uploaded_at`;return json({asset:{...updated[0],status:"ready"}});
     }
     if(pathname==="/api/assets"&&request.method==="GET") {
