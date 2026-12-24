@@ -44,6 +44,49 @@ interface Env {
 const COOKIE = "rf_session";
 const UUID_RE = /^[0-9a-f-]{36}$/i;
 let corsConfiguredForOrigin: string | null = null;
+const REQUIRED_SCHEMA_VERSION = 9;
+type SchemaStatus = { ok: boolean; currentVersion: number; requiredVersion: number; missingMigrations: string[]; missingObjects: string[] };
+let schemaStatusCache: { expiresAt: number; status: SchemaStatus } | null = null;
+
+async function databaseSchemaStatus(env: Env): Promise<SchemaStatus> {
+  if (schemaStatusCache && schemaStatusCache.expiresAt > Date.now()) return schemaStatusCache.status;
+  const requiredMigrations = [
+    "0006_security_usage_and_consent",
+    "0007_watch_intelligence",
+    "0008_edit_projects_and_plans",
+    "0009_create_motion_graphics",
+  ];
+  try {
+    const rows = await neon(env.DATABASE_URL)`
+      select
+        coalesce(max(substring(version from '^[0-9]{4}')::int), 0) as schema_version,
+        coalesce(array_agg(version), array[]::text[]) as versions,
+        to_regclass('public.usage_records') is not null as usage_records,
+        to_regclass('public.login_attempts') is not null as login_attempts,
+        to_regclass('public.video_metadata') is not null as video_metadata,
+        to_regclass('public.watch_analyses') is not null as watch_analyses,
+        to_regclass('public.edit_plans') is not null as edit_plans,
+        to_regclass('public.edit_versions') is not null as edit_versions,
+        to_regclass('public.create_versions') is not null as create_versions,
+        exists(select 1 from information_schema.columns where table_schema='public' and table_name='assets' and column_name='retention_expires_at') as retention_expires_at
+      from schema_migrations
+    `;
+    const row = rows[0] as Record<string, unknown> | undefined;
+    const versions = Array.isArray(row?.versions) ? row.versions.map(String) : [];
+    const missingMigrations = requiredMigrations.filter((version) => !versions.includes(version));
+    const requiredObjects = ["usage_records", "login_attempts", "video_metadata", "watch_analyses", "edit_plans", "edit_versions", "create_versions", "retention_expires_at"];
+    const missingObjects = requiredObjects.filter((name) => row?.[name] !== true);
+    const currentVersion = Number(row?.schema_version || 0);
+    const status = { ok: currentVersion >= REQUIRED_SCHEMA_VERSION && missingMigrations.length === 0 && missingObjects.length === 0, currentVersion, requiredVersion: REQUIRED_SCHEMA_VERSION, missingMigrations, missingObjects };
+    schemaStatusCache = { expiresAt: Date.now() + 30_000, status };
+    return status;
+  } catch (error) {
+    logError("database_schema_check_failed", error);
+    const status = { ok: false, currentVersion: 0, requiredVersion: REQUIRED_SCHEMA_VERSION, missingMigrations: requiredMigrations, missingObjects: ["schema_migrations or required schema objects"] };
+    schemaStatusCache = { expiresAt: Date.now() + 10_000, status };
+    return status;
+  }
+}
 
 function logError(event: string, error: unknown, context: Record<string, string | number | boolean | null> = {}) {
   const value =
@@ -74,21 +117,16 @@ function isSameOrigin(request: Request, url: URL): boolean {
 }
 
 async function healthResponse(method: string, env: Env) {
-  let status = 200;
-  let payload: { ok: boolean; service: string; database: string };
-  if (!env.DATABASE_URL) {
-    status = 503;
-    payload = { ok: false, service: "reelforge", database: "unconfigured" };
-  } else {
-    try {
-      await neon(env.DATABASE_URL)`select 1 as ok`;
-      payload = { ok: true, service: "reelforge", database: "connected" };
-    } catch (error) {
-      logError("health_database_check_failed", error);
-      status = 503;
-      payload = { ok: false, service: "reelforge", database: "unavailable" };
-    }
-  }
+  const schema = env.DATABASE_URL
+    ? await databaseSchemaStatus(env)
+    : { ok: false, currentVersion: 0, requiredVersion: REQUIRED_SCHEMA_VERSION, missingMigrations: [], missingObjects: ["DATABASE_URL"] };
+  const status = schema.ok ? 200 : 503;
+  const payload = {
+    ok: schema.ok,
+    service: "reelforge",
+    database: env.DATABASE_URL ? (schema.currentVersion > 0 ? "connected" : "unavailable") : "unconfigured",
+    schema: { status: schema.ok ? "ready" : "outdated", currentVersion: schema.currentVersion, requiredVersion: schema.requiredVersion, missingMigrations: schema.missingMigrations, missingObjects: schema.missingObjects },
+  };
   const response = json(payload, status);
   return method === "HEAD" ? new Response(null, { status, headers: response.headers }) : response;
 }
@@ -257,10 +295,23 @@ function safeFilename(value: string) {
   return name.replace(/[^a-zA-Z0-9._ -]/g, "_").slice(0, 180) || "upload";
 }
 
+async function abortMultipartIfPresent(s3: S3Client, bucket: string, key: string, uploadId: string) {
+  try {
+    await s3.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
+  } catch (error) {
+    const value = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+    if (value.$metadata?.httpStatusCode === 404 || value.name === "NoSuchUpload" || value.name === "NotFound") return;
+    throw error;
+  }
+}
+
 async function deleteStoredObject(s3: S3Client, bucket: string, key: string) {
   const signedUrl = await getSignedUrl(s3, new DeleteObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 60 });
   const response = await fetch(signedUrl, { method: "DELETE" });
-  if (!response.ok) throw new Error("Object deletion failed with HTTP " + response.status);
+  // DELETE is idempotent: a missing object is already in the desired state.
+  if (!response.ok && response.status !== 404) {
+    throw new Error("Object deletion failed with HTTP " + response.status);
+  }
 }
 
 async function ensureCorsOnce(s3: S3Client, origin: string) {
@@ -285,7 +336,7 @@ async function cleanupAbandonedUploads(env: Env) {
   for (const asset of rows) {
     try {
       if (asset.upload_id) {
-        await s3.send(new AbortMultipartUploadCommand({ Bucket: String(asset.bucket_name || CONFIG.storage.bucketName), Key: String(asset.object_key), UploadId: String(asset.upload_id) }));
+        await abortMultipartIfPresent(s3, String(asset.bucket_name || CONFIG.storage.bucketName), String(asset.object_key), String(asset.upload_id));
       }
       await deleteStoredObject(s3, String(asset.bucket_name || CONFIG.storage.bucketName), String(asset.object_key));
       await sql`update assets set upload_status='failed',deleted_at=now(),upload_id=null where id=${asset.id}::uuid and deleted_at is null`;
@@ -307,6 +358,20 @@ async function route(request: Request, env: Env) {
 
   if ((pathname === "/api/health" || pathname === "/health") && (request.method === "GET" || request.method === "HEAD")) {
     return healthResponse(request.method, env);
+  }
+
+  if (pathname.startsWith("/api/")) {
+    const schema = await databaseSchemaStatus(env);
+    if (!schema.ok) {
+      return json({
+        error: "ReelForge is temporarily unavailable because the database schema is not up to date.",
+        code: "SCHEMA_VERSION_MISMATCH",
+        required_schema_version: schema.requiredVersion,
+        current_schema_version: schema.currentVersion,
+        missing_migrations: schema.missingMigrations,
+        missing_objects: schema.missingObjects,
+      }, 503, { "retry-after": "30" });
+    }
   }
 
   if (pathname === "/api/login" && request.method === "POST") {
@@ -1103,7 +1168,21 @@ export default {
     }
   },
   async scheduled(_controller: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }) {
-    ctx.waitUntil(recoverJobs(env).catch((error) => { logError("scheduled_recovery_failed", error); }));
-    ctx.waitUntil(cleanupAbandonedUploads(env).catch((error) => { logError("scheduled_asset_cleanup_failed", error); }));
+    ctx.waitUntil((async () => {
+      const schema = await databaseSchemaStatus(env);
+      if (!schema.ok) {
+        logError("scheduled_tasks_blocked_schema_mismatch", new Error("Database schema is below the required version."), {
+          current_schema_version: schema.currentVersion,
+          required_schema_version: schema.requiredVersion,
+          missing_migrations: schema.missingMigrations.join(","),
+          missing_objects: schema.missingObjects.join(","),
+        });
+        return;
+      }
+      await Promise.all([
+        recoverJobs(env).catch((error) => { logError("scheduled_recovery_failed", error); }),
+        cleanupAbandonedUploads(env).catch((error) => { logError("scheduled_asset_cleanup_failed", error); }),
+      ]);
+    })());
   },
 };
