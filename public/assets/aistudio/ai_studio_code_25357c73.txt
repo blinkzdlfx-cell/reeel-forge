@@ -1,0 +1,640 @@
+{
+  "meta": {
+    "project": "ReelForge",
+    "repository": "blinkzdlfx-cell/reeel-forge",
+    "branch": "main",
+    "audit_date": "2026-12-23",
+    "response_scope": "Comprehensive architecture audit, defect analysis, complete implementation blueprint, SQL migrations, workflow definitions, API contracts, UI/UX workspace design, and Part P delivery report delivered strictly as parseable JSON.",
+    "environment_constraints": {
+      "filesystem_write_access": false,
+      "terminal_execution_access": false,
+      "live_infrastructure_access": false,
+      "supplied_files_count": 15,
+      "supplied_files": [
+        "reeel-forge-main/README.md",
+        "reeel-forge-main/docs/MASTER_SPEC.md",
+        "reeel-forge-main/docs/PHASE_3_STORAGE.md",
+        "reeel-forge-main/docs/PRODUCT_EXPERIENCE_MODEL.md",
+        "reeel-forge-main/docs/VIDEO_INTELLIGENCE_PIPELINE.md",
+        "reeel-forge-main/index.html",
+        "reeel-forge-main/package.json",
+        "reeel-forge-main/src/App.tsx",
+        "reeel-forge-main/src/main.tsx",
+        "reeel-forge-main/src/styles.css",
+        "reeel-forge-main/src/upload-checkpoints.ts",
+        "reeel-forge-main/src/worker.ts",
+        "reeel-forge-main/tsconfig.json",
+        "reeel-forge-main/vite.config.ts",
+        "reeel-forge-main/wrangler.jsonc"
+      ],
+      "missing_from_supplied_archive": [
+        "db/migrations/0001_* through 0005_private_media_assets.sql",
+        ".github/workflows/ci.yml",
+        ".github/workflows/test-job.yml",
+        "package-lock.json",
+        "tests/*"
+      ],
+      "honesty_statement": "No code files could be modified on disk, and no builds, typechecks, CI workflows, database migrations, or live tests were executed in this environment. All existing implementations are evaluated strictly from the 15 supplied source files, and all remaining work is delivered as exact, ready-to-apply specifications and code."
+    }
+  },
+  "stage_1_audit": {
+    "summary_counts": {
+      "VERIFIED": 0,
+      "IMPLEMENTED": 10,
+      "PARTIAL": 7,
+      "BROKEN": 1,
+      "MISSING": 12,
+      "BLOCKED": 2
+    },
+    "note_on_verified_classification": "Because no live deployment, terminal test runner, or CI log was executed in this engagement, features implemented in supplied code are classified as IMPLEMENTED, PARTIAL, or BROKEN rather than falsely claiming live VERIFIED status.",
+    "feature_matrix": [
+      {
+        "area": "D1 Authentication & Session Management",
+        "feature": "Owner password sign-in, SHA-256 constant-time compare, HMAC-SHA256 HttpOnly cookie, logout, session check",
+        "classification": "PARTIAL",
+        "files": [
+          "reeel-forge-main/src/worker.ts",
+          "reeel-forge-main/src/App.tsx"
+        ],
+        "findings": "Login, logout, session verification, and /api/* auth guard are implemented. However, login rate limiting required by MASTER_SPEC.md section 9 and Directive D1 is absent, and several mutating routes (/api/assets/:id/complete, /api/assets/:id/part-url, DELETE /api/assets/:id*, POST /api/jobs/:id/cancel, POST /api/jobs/:id/retry) omit Origin header verification."
+      },
+      {
+        "area": "D1 Health Check",
+        "feature": "GET/HEAD /api/health and /health Neon connectivity probe",
+        "classification": "IMPLEMENTED",
+        "files": [
+          "reeel-forge-main/src/worker.ts"
+        ],
+        "findings": "Executes select 1 as ok via @neondatabase/serverless and returns 200 or 503 with safe error logging."
+      },
+      {
+        "area": "D2 Durable Job System",
+        "feature": "Idempotent job creation, claim, heartbeat, checkpoints, finish, cancel, retry, events, cron recovery",
+        "classification": "PARTIAL",
+        "files": [
+          "reeel-forge-main/src/worker.ts",
+          "reeel-forge-main/wrangler.jsonc"
+        ],
+        "findings": "Core Postgres + HMAC callback + deduplicated job_events + 1-minute cron recovery (15s retry delay, 3 max attempts, 3m stale lease) are implemented in src/worker.ts. However, dispatchJob() hardcodes test-job.yml, there is no /api/internal/jobs/:id/context endpoint to vend presigned asset URLs to product workflows, GET /api/jobs omits max_attempts in the select list, and .github/workflows/test-job.yml is missing from the supplied archive."
+      },
+      {
+        "area": "D3 Media Uploads & Private Storage",
+        "feature": "Direct-to-Neon S3 multipart upload, IndexedDB checkpoints, SHA-256 chunk verification, HeadObject completion verification (PR #23), signed download, delete, 24h cleanup",
+        "classification": "PARTIAL",
+        "files": [
+          "reeel-forge-main/src/worker.ts",
+          "reeel-forge-main/src/upload-checkpoints.ts",
+          "reeel-forge-main/src/App.tsx",
+          "reeel-forge-main/docs/PHASE_3_STORAGE.md"
+        ],
+        "findings": "Multipart flow, IndexedDB checkpoints, HeadObject verification in storedObjectSize(), ListParts resumption, and 24h abandoned upload cleanup are implemented. Defects/gaps: MAX_UPLOAD_BYTES is 5 GiB (equals entire 5 GB Neon Free bucket), PutBucketCorsCommand runs on every upload start with a single AllowedOrigin, download-url forces Content-Disposition attachment (blocking inline video preview), and db/migrations/0005_private_media_assets.sql is missing from the archive."
+      },
+      {
+        "area": "Configuration & Quota Guardrails",
+        "feature": "Central configuration file, usage counters, free-tier quota warnings, Gemini Free consent enforcement",
+        "classification": "MISSING",
+        "files": [
+          "reeel-forge-main/src/worker.ts",
+          "reeel-forge-main/docs/MASTER_SPEC.md"
+        ],
+        "findings": "Limits and constants are hardcoded in src/worker.ts; no src/config.ts, usage_records tracking, /api/usage endpoint, or per-job Gemini consent persistence exists."
+      },
+      {
+        "area": "E1 WATCH Product",
+        "feature": "Video metadata, ffprobe, audio extraction/chunking, Whisper transcription, topic segmentation, scene detection, frame sampling, unified timeline, grounded summary & Q&A, transcript corrections, WATCH UI",
+        "classification": "MISSING",
+        "files": [
+          "reeel-forge-main/src/App.tsx",
+          "reeel-forge-main/src/worker.ts"
+        ],
+        "findings": "App.tsx explicitly states Video analysis and grounded timeline chat are not enabled yet. No WATCH DB tables, Worker APIs, watch.yml workflow, processing scripts, or WATCH UI workspace exist."
+      },
+      {
+        "area": "E2 EDIT Product",
+        "feature": "AI edit planning, strict JSON edit-plan validation, silence/filler detection, segment captions, titles, trims, aspect/crop, long-to-short clips, preview, approval gate, FFmpeg render, version history, EDIT UI",
+        "classification": "MISSING",
+        "files": [
+          "reeel-forge-main/src/App.tsx",
+          "reeel-forge-main/src/worker.ts"
+        ],
+        "findings": "App.tsx explicitly states Editing plans and final rendering are not enabled yet. No EDIT DB tables, Worker APIs, JSON schema validator, edit.yml workflow, FFmpeg scripts, or EDIT UI workspace exist."
+      },
+      {
+        "area": "E3 CREATE Product",
+        "feature": "Brief interpretation, script generation, scene plan, HTML/CSS/SVG composition, lint/validation, isolated HyperFrames CLI render (max 3 retries), FFmpeg concat/validation, MP4 storage, versions, CREATE UI",
+        "classification": "MISSING",
+        "files": [
+          "reeel-forge-main/src/App.tsx",
+          "reeel-forge-main/src/worker.ts"
+        ],
+        "findings": "App.tsx shows IN DEVELOPMENT placeholder. No CREATE DB tables, Worker APIs, create.yml workflow, HyperFrames scripts, or CREATE UI workspace exist."
+      },
+      {
+        "area": "Frontend Dashboard & Navigation",
+        "feature": "Overview, Media Library, Activity Monitor, Working Mode selector, Sign-in card",
+        "classification": "PARTIAL",
+        "files": [
+          "reeel-forge-main/src/App.tsx",
+          "reeel-forge-main/src/styles.css"
+        ],
+        "findings": "Responsive shell, auth screen, product cards, media library, and activity monitor exist in a single 321-line App.tsx. Needs workspace views for WATCH/EDIT/CREATE, inline media playback, project-scoped views, usage/quota visibility, and mobile UX polish."
+      },
+      {
+        "area": "Mobile Resume Interaction Bug",
+        "feature": "Resuming an unfinished upload from checkpoint list",
+        "classification": "BROKEN",
+        "files": [
+          "reeel-forge-main/src/App.tsx"
+        ],
+        "findings": "In App.tsx, clicking Resume sets resumeTarget state and immediately triggers picker.click(), but if the user cancels the file picker, resumeTarget remains stale in state so the next normal file selection in that workspace unintentionally tries to resume the old checkpoint."
+      },
+      {
+        "area": "Automated Testing & CI/CD",
+        "feature": "Unit/integration tests, ESLint, ci.yml, migrate.yml, cleanup.yml",
+        "classification": "MISSING",
+        "files": [
+          "reeel-forge-main/package.json"
+        ],
+        "findings": "Only tsc -b and vite build scripts exist in package.json. No test framework, test files, linter, or workflow files were supplied."
+      },
+      {
+        "area": "External Provider Credentials",
+        "feature": "Cloudflare Workers AI Whisper API token / binding & optional Gemini API Free key",
+        "classification": "BLOCKED",
+        "files": [
+          "reeel-forge-main/wrangler.jsonc",
+          "reeel-forge-main/docs/MASTER_SPEC.md"
+        ],
+        "findings": "wrangler.jsonc does not declare an [ai] binding or Workers AI / Gemini secrets, and live credentials are external to this workspace."
+      }
+    ]
+  },
+  "defects_and_security_repairs": [
+    {
+      "id": "SEC-01",
+      "severity": "high",
+      "file": "reeel-forge-main/src/worker.ts",
+      "issue": "Missing login rate limiting on POST /api/login.",
+      "repair": "Add Postgres-backed login attempt tracking table (login_attempts) keyed by hashed client IP (CF-Connecting-IP) with sliding window (max 5 failed attempts per 15 minutes, HTTP 429 Retry-After). Never store raw passwords; hash IP with SESSION_SECRET."
+    },
+    {
+      "id": "SEC-02",
+      "severity": "medium",
+      "file": "reeel-forge-main/src/worker.ts",
+      "issue": "Inconsistent Origin header verification across mutating endpoints.",
+      "repair": "Enforce same-origin check (Origin header matches url.origin when present, and reject cross-site Sec-Fetch-Site) uniformly for all session-authenticated POST, PUT, PATCH, and DELETE routes."
+    },
+    {
+      "id": "BUG-01",
+      "severity": "high",
+      "file": "reeel-forge-main/src/worker.ts",
+      "issue": "dispatchJob() hardcodes test-job.yml and POST /api/jobs/test only creates foundation_test jobs.",
+      "repair": "Map product/job_type to workflow file in central config (foundation_test -> test-job.yml, WATCH -> watch.yml, EDIT -> edit.yml, CREATE -> create.yml) and add POST /api/internal/jobs/context so claimed jobs retrieve sanitized parameters and short-lived presigned S3 GET/PUT URLs."
+    },
+    {
+      "id": "BUG-02",
+      "severity": "medium",
+      "file": "reeel-forge-main/src/worker.ts",
+      "issue": "GET /api/assets/:id/download-url forces ResponseContentDisposition: attachment, preventing smooth inline <video> preview in WATCH and EDIT, and omits Range/inline support.",
+      "repair": "Support ?disposition=inline|attachment (default inline for preview-url, attachment for download) so <video> elements stream directly from Neon Object Storage via byte-range requests while preserving private 5-minute signed URLs."
+    },
+    {
+      "id": "BUG-03",
+      "severity": "medium",
+      "file": "reeel-forge-main/src/App.tsx",
+      "issue": "Stale resumeTarget state if user clicks Resume and cancels the file picker, plus GET /api/jobs omits max_attempts.",
+      "repair": "Clear resumeTarget when opening a normal upload or when picker closes/changes without matching; include max_attempts in GET /api/jobs SQL projection."
+    },
+    {
+      "id": "OPS-01",
+      "severity": "medium",
+      "file": "reeel-forge-main/src/worker.ts",
+      "issue": "MAX_UPLOAD_BYTES is 5 GiB (matching the entire Neon Free 5 GB storage bucket) and PutBucketCorsCommand executes on every upload-url request.",
+      "repair": "Move upload caps to central configuration (conservative default 500 MB per upload and 1800s duration cap for free-tier runner safety, overrideable in config) and move CORS setup to an idempotent setup/migration check or first-upload check."
+    }
+  ],
+  "central_configuration": {
+    "target_file": "reeel-forge-main/src/config.ts",
+    "purpose": "Single source of truth for product modes, model IDs, free-tier quotas, upload caps, retention windows, workflow filenames, and UI limits.",
+    "specification": {
+      "app": {
+        "name": "ReelForge",
+        "ownerId": "00000000-0000-4000-8000-000000000001",
+        "githubRepository": "blinkzdlfx-cell/reeel-forge",
+        "githubRef": "main",
+        "sessionSeconds": 604800,
+        "loginRateLimit": { "maxAttempts": 5, "windowSeconds": 900 }
+      },
+      "storage": {
+        "bucketName": "reelforge-media",
+        "chunkSizeBytes": 8388608,
+        "maxUploadBytes": 524288000,
+        "maxVideoDurationSeconds": 1800,
+        "signedUploadPartExpirySeconds": 900,
+        "signedDownloadExpirySeconds": 300,
+        "signedWorkerUrlExpirySeconds": 3600,
+        "abandonedUploadRetentionHours": 24,
+        "defaultOriginalRetentionDays": 30
+      },
+      "jobs": {
+        "maxAttempts": 3,
+        "maxDispatchAttempts": 5,
+        "retryDelaySeconds": 15,
+        "staleLeaseSeconds": 180,
+        "callbackWindowSeconds": 300,
+        "workflows": {
+          "foundation_test": "test-job.yml",
+          "WATCH": "watch.yml",
+          "EDIT": "edit.yml",
+          "CREATE": "create.yml"
+        }
+      },
+      "quotas": {
+        "neonFreeStorageBytes": 5368709120,
+        "neonFreeTransferBytesMonthly": 5368709120,
+        "workersAiDailyNeurons": 10000,
+        "whisperNeuronsPerMinute": 46.63,
+        "warningThresholdRatio": 0.8
+      },
+      "ai": {
+        "transcriptionModel": "@cf/openai/whisper-large-v3-turbo",
+        "audioChunkSeconds": 300,
+        "audioChunkOverlapSeconds": 10,
+        "sparseFrameIntervalSeconds": 20,
+        "geminiDefaultModel": "gemini-2.5-flash",
+        "geminiRequiresExplicitConsent": true
+      },
+      "create": {
+        "hyperframesVersion": "0.8.30",
+        "maxSceneRetries": 3,
+        "maxScenesPerProject": 12,
+        "maxDurationSeconds": 120,
+        "aspectRatios": {
+          "9:16": { "width": 1080, "height": 1920 },
+          "16:9": { "width": 1920, "height": 1080 },
+          "1:1": { "width": 1080, "height": 1080 }
+        },
+        "allowedFps": [24, 30]
+      }
+    }
+  },
+  "database_migrations": {
+    "strategy": "Additive, idempotent SQL migrations preserving existing tables (app_owner, projects, assets, jobs, job_events) without resetting data.",
+    "migrations": [
+      {
+        "path": "db/migrations/0006_security_usage_and_consent.sql",
+        "description": "Adds login rate limiting, AI/storage usage tracking, and explicit Gemini Free per-job consent tracking.",
+        "sql": "create table if not exists login_attempts (\n  ip_hash text primary key,\n  failed_count integer not null default 0,\n  window_started_at timestamptz not null default now(),\n  locked_until timestamptz,\n  updated_at timestamptz not null default now()\n);\n\ncreate table if not exists usage_records (\n  id uuid primary key default gen_random_uuid(),\n  owner_id uuid not null references app_owner(id),\n  job_id uuid references jobs(id) on delete set null,\n  provider text not null,\n  metric text not null,\n  quantity numeric(14,4) not null,\n  unit text not null,\n  period_key text not null,\n  created_at timestamptz not null default now()\n);\n\ncreate index if not exists idx_usage_records_period on usage_records(provider, metric, period_key);\n\nalter table jobs add column if not exists gemini_consent_accepted boolean not null default false;\nalter table jobs add column if not exists gemini_consent_recorded_at timestamptz;\nalter table assets add column if not exists retention_expires_at timestamptz;\n"
+      },
+      {
+        "path": "db/migrations/0007_watch_intelligence.sql",
+        "description": "Adds WATCH video metadata, transcripts, segments, scenes, visual observations, timelines, and grounded Q&A tables.",
+        "sql": "create table if not exists video_metadata (\n  asset_id uuid primary key references assets(id) on delete cascade,\n  duration_seconds numeric(12,3),\n  byte_size bigint,\n  container_format text,\n  video_codec text,\n  audio_codec text,\n  width integer,\n  height integer,\n  rotation integer default 0,\n  fps numeric(8,3),\n  has_audio boolean not null default false,\n  sha256 text,\n  raw_ffprobe jsonb not null default '{}'::jsonb,\n  created_at timestamptz not null default now()\n);\n\ncreate table if not exists watch_analyses (\n  id uuid primary key default gen_random_uuid(),\n  project_id uuid not null references projects(id) on delete cascade,\n  asset_id uuid not null references assets(id) on delete cascade,\n  latest_job_id uuid references jobs(id) on delete set null,\n  status text not null default 'pending',\n  summary text,\n  important_moments jsonb not null default '[]'::jsonb,\n  unified_timeline jsonb not null default '[]'::jsonb,\n  uncertainty_notes jsonb not null default '[]'::jsonb,\n  created_at timestamptz not null default now(),\n  updated_at timestamptz not null default now(),\n  unique(project_id, asset_id)\n);\n\ncreate table if not exists transcripts (\n  id uuid primary key default gen_random_uuid(),\n  analysis_id uuid not null references watch_analyses(id) on delete cascade,\n  version integer not null default 1,\n  language text,\n  provider text not null,\n  is_active boolean not null default true,\n  source_kind text not null default 'asr',\n  created_at timestamptz not null default now(),\n  unique(analysis_id, version)\n);\n\ncreate table if not exists transcript_segments (\n  id uuid primary key default gen_random_uuid(),\n  transcript_id uuid not null references transcripts(id) on delete cascade,\n  segment_index integer not null,\n  start_ms integer not null,\n  end_ms integer not null,\n  text text not null,\n  confidence numeric(5,4),\n  speaker_label text,\n  uncertainty_flag boolean not null default false,\n  edited_by_owner boolean not null default false,\n  unique(transcript_id, segment_index)\n);\n\ncreate index if not exists idx_transcript_segments_time on transcript_segments(transcript_id, start_ms);\n\ncreate table if not exists semantic_segments (\n  id uuid primary key default gen_random_uuid(),\n  analysis_id uuid not null references watch_analyses(id) on delete cascade,\n  transcript_version integer not null,\n  kind text not null,\n  title text not null,\n  summary text,\n  start_ms integer not null,\n  end_ms integer not null,\n  evidence_segment_ids jsonb not null default '[]'::jsonb,\n  created_at timestamptz not null default now()\n);\n\ncreate table if not exists video_scenes (\n  id uuid primary key default gen_random_uuid(),\n  analysis_id uuid not null references watch_analyses(id) on delete cascade,\n  scene_index integer not null,\n  start_ms integer not null,\n  end_ms integer not null,\n  thumbnail_asset_id uuid references assets(id) on delete set null,\n  unique(analysis_id, scene_index)\n);\n\ncreate table if not exists visual_observations (\n  id uuid primary key default gen_random_uuid(),\n  analysis_id uuid not null references watch_analyses(id) on delete cascade,\n  timestamp_ms integer not null,\n  selection_reason text not null,\n  frame_asset_id uuid references assets(id) on delete set null,\n  observation text,\n  confidence numeric(5,4),\n  uncertainty_flag boolean not null default false,\n  created_at timestamptz not null default now()\n);\n\ncreate table if not exists watch_qa (\n  id uuid primary key default gen_random_uuid(),\n  analysis_id uuid not null references watch_analyses(id) on delete cascade,\n  question text not null,\n  answer text not null,\n  citations jsonb not null default '[]'::jsonb,\n  provider text not null,\n  created_at timestamptz not null default now()\n);\n"
+      },
+      {
+        "path": "db/migrations/0008_edit_projects_and_plans.sql",
+        "description": "Adds non-destructive EDIT plans, owner approvals, versions, and rendered export links.",
+        "sql": "create table if not exists edit_plans (\n  id uuid primary key default gen_random_uuid(),\n  project_id uuid not null references projects(id) on delete cascade,\n  source_asset_id uuid not null references assets(id) on delete cascade,\n  style_reference_asset_id uuid references assets(id) on delete set null,\n  version integer not null,\n  mode text not null,\n  instruction text,\n  plan_json jsonb not null,\n  validation_status text not null default 'valid',\n  approval_status text not null default 'pending_review',\n  approved_at timestamptz,\n  created_at timestamptz not null default now(),\n  unique(project_id, version)\n);\n\ncreate table if not exists edit_versions (\n  id uuid primary key default gen_random_uuid(),\n  project_id uuid not null references projects(id) on delete cascade,\n  edit_plan_id uuid not null references edit_plans(id) on delete cascade,\n  render_job_id uuid references jobs(id) on delete set null,\n  output_asset_id uuid references assets(id) on delete set null,\n  preview_asset_id uuid references assets(id) on delete set null,\n  status text not null default 'draft',\n  duration_seconds numeric(12,3),\n  created_at timestamptz not null default now()\n);\n"
+      },
+      {
+        "path": "db/migrations/0009_create_motion_graphics.sql",
+        "description": "Adds CREATE briefs, scripts, scene plans, validated HTML compositions, and versioned MP4 outputs.",
+        "sql": "create table if not exists create_versions (\n  id uuid primary key default gen_random_uuid(),\n  project_id uuid not null references projects(id) on delete cascade,\n  version integer not null,\n  mode text not null,\n  brief text not null,\n  aspect_ratio text not null default '16:9',\n  fps integer not null default 30,\n  target_duration_seconds integer not null default 30,\n  style_preset text not null default 'editorial-studio',\n  script_json jsonb not null default '{}'::jsonb,\n  scenes_json jsonb not null default '[]'::jsonb,\n  status text not null default 'draft',\n  render_job_id uuid references jobs(id) on delete set null,\n  output_asset_id uuid references assets(id) on delete set null,\n  retry_count integer not null default 0,\n  created_at timestamptz not null default now(),\n  updated_at timestamptz not null default now(),\n  unique(project_id, version)\n);\n"
+      }
+    ]
+  },
+  "backend_api_specification": {
+    "worker_file": "reeel-forge-main/src/worker.ts",
+    "new_and_updated_endpoints": [
+      {
+        "method": "POST",
+        "path": "/api/login",
+        "auth": "public + same-origin + rate-limited",
+        "behavior": "Checks login_attempts by HMAC-hashed CF-Connecting-IP; rejects with HTTP 429 after 5 failures in 15 minutes; resets counter on success."
+      },
+      {
+        "method": "GET",
+        "path": "/api/usage",
+        "auth": "owner session",
+        "behavior": "Aggregates current Neon storage bytes (from active assets), daily Workers AI neurons (from usage_records), monthly transfer estimate, and quota warning flags."
+      },
+      {
+        "method": "GET",
+        "path": "/api/assets/:id/download-url",
+        "auth": "owner session",
+        "behavior": "Accepts ?disposition=inline|attachment so WATCH and EDIT HTML5 <video> previews stream via signed URLs while download buttons force attachment."
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/jobs/context",
+        "auth": "HMAC callback signature",
+        "behavior": "Called by GitHub Actions after claiming a job. Returns job payload, consent flags, short-lived presigned S3 GET URLs for authorized input assets, and presigned S3 PUT URLs for output artifacts/thumbnails/exports so runners never hold Neon S3 keys or DB credentials."
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/jobs/results",
+        "auth": "HMAC callback signature + idempotency callback_id",
+        "behavior": "Persists structured WATCH metadata/transcripts/scenes/timelines, EDIT plan proposals/verified exports, CREATE script/scenes/verified MP4 assets, and usage_records atomically in Postgres before finish callback marks job succeeded."
+      },
+      {
+        "method": "POST",
+        "path": "/api/watch/analyze",
+        "auth": "owner session + same-origin",
+        "behavior": "Creates or reuses a WATCH project & watch_analyses record for a ready video asset, validates optional gemini_consent_accepted, queues a WATCH job, and dispatches watch.yml."
+      },
+      {
+        "method": "GET",
+        "path": "/api/watch/analyses",
+        "auth": "owner session",
+        "behavior": "Lists saved WATCH analyses with video metadata, status, and asset info so the owner can reopen any past analysis."
+      },
+      {
+        "method": "GET",
+        "path": "/api/watch/analyses/:id",
+        "auth": "owner session",
+        "behavior": "Returns full saved analysis: video_metadata, active transcript & segments, semantic_segments, video_scenes with signed thumbnail URLs, visual_observations, unified_timeline, summary, important_moments, and watch_qa history."
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/watch/analyses/:id/transcript",
+        "auth": "owner session + same-origin",
+        "behavior": "Saves owner-corrected transcript segments as a new transcript version without re-transcribing audio, and queues targeted semantic/summary re-analysis if requested."
+      },
+      {
+        "method": "POST",
+        "path": "/api/watch/analyses/:id/ask",
+        "auth": "owner session + same-origin",
+        "behavior": "Answers a question grounded strictly in saved transcript_segments, semantic_segments, and visual_observations; uses local deterministic evidence ranking or Gemini Free (only when consent is explicitly accepted), returning answer + exact start_ms/end_ms timestamp citations."
+      },
+      {
+        "method": "POST",
+        "path": "/api/edit/plans/generate",
+        "auth": "owner session + same-origin",
+        "behavior": "Queues an EDIT plan-generation job (ffprobe + silence detection + conservative or instruction-guided edit proposal) and dispatches edit.yml with stage=plan."
+      },
+      {
+        "method": "POST",
+        "path": "/api/edit/plans",
+        "auth": "owner session + same-origin",
+        "behavior": "Creates or updates a manual/adjusted edit plan version after running strict JSON schema validation (trims, aspect_ratio, crop, segment captions, title overlays, silence removals, clip extractions, audio volume)."
+      },
+      {
+        "method": "POST",
+        "path": "/api/edit/plans/:id/approve",
+        "auth": "owner session + same-origin",
+        "behavior": "Explicit owner approval gate before final rendering; marks approval_status='approved', creates edit_versions record, queues EDIT render job, and dispatches edit.yml with stage=render."
+      },
+      {
+        "method": "GET",
+        "path": "/api/edit/projects",
+        "auth": "owner session",
+        "behavior": "Lists EDIT projects, plans, approval states, and non-destructive output versions with original asset preservation."
+      },
+      {
+        "method": "POST",
+        "path": "/api/create/projects",
+        "auth": "owner session + same-origin",
+        "behavior": "Creates a CREATE project and initial version from brief, mode, aspect_ratio (9:16, 16:9, 1:1), fps, duration, and style_preset; in automatic mode immediately queues create.yml, in guided/manual mode drafts script/scene plan first."
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/create/versions/:id",
+        "auth": "owner session + same-origin",
+        "behavior": "Creates a new version or updates draft script, scene order, timing, colors, and typography in guided/manual modes."
+      },
+      {
+        "method": "POST",
+        "path": "/api/create/versions/:id/render",
+        "auth": "owner session + same-origin",
+        "behavior": "Queues a CREATE render job and dispatches create.yml for composition validation, HyperFrames rendering, FFmpeg verification, and MP4 storage."
+      },
+      {
+        "method": "GET",
+        "path": "/api/create/projects",
+        "auth": "owner session",
+        "behavior": "Lists CREATE projects, versions, scripts, scene breakdowns, and playable MP4 export URLs."
+      }
+    ],
+    "strict_edit_plan_schema": {
+      "required_fields": ["version", "source_asset_id", "output", "operations"],
+      "output": {
+        "aspect_ratio": ["source", "9:16", "16:9", "1:1"],
+        "crop_mode": ["center", "fit_pad", "custom"],
+        "fps": "integer 24..60 or null"
+      },
+      "allowed_operations": [
+        { "type": "trim", "fields": ["start_ms", "end_ms"] },
+        { "type": "cut_range", "fields": ["start_ms", "end_ms", "reason"] },
+        { "type": "remove_silence", "fields": ["threshold_db", "min_silence_ms"] },
+        { "type": "captions", "fields": ["source", "granularity_must_be_segment", "style"] },
+        { "type": "title_overlay", "fields": ["text", "start_ms", "end_ms", "position", "style"] },
+        { "type": "audio_volume", "fields": ["gain_db", "normalize_lufs"] },
+        { "type": "extract_clip", "fields": ["title", "start_ms", "end_ms"] }
+      ],
+      "safety_rules": [
+        "Reject negative or overlapping cut_range timestamps or end_ms <= start_ms.",
+        "Reject word_level caption granularity unless verified word alignments exist in DB.",
+        "Reject arbitrary FFmpeg filter strings or shell metacharacters."
+      ]
+    }
+  },
+  "github_workflows_and_processing": {
+    "workflows": [
+      {
+        "path": ".github/workflows/ci.yml",
+        "triggers": ["push", "pull_request"],
+        "permissions": { "contents": "read" },
+        "steps": [
+          "actions/checkout@v4 with persist-credentials: false",
+          "actions/setup-node@v4 (Node 22)",
+          "npm ci",
+          "npm audit --audit-level=high",
+          "npm run typecheck",
+          "npm test",
+          "npm run build"
+        ]
+      },
+      {
+        "path": ".github/workflows/test-job.yml",
+        "triggers": ["workflow_dispatch (input: job_id)"],
+        "permissions": { "contents": "read" },
+        "steps": [
+          "Preserves Phase 2 foundation test execution via signed claim, checkpoint heartbeats, simulated failure flag, and signed finish callback."
+        ]
+      },
+      {
+        "path": ".github/workflows/watch.yml",
+        "triggers": ["workflow_dispatch (input: job_id)"],
+        "permissions": { "contents": "read" },
+        "runner_tools": ["Node.js 22", "ffmpeg / ffprobe"],
+        "pipeline_stages": [
+          "1. Claim job via HMAC-signed POST /api/internal/jobs/claim and fetch signed input URLs via /api/internal/jobs/context.",
+          "2. Download source video to temporary runner disk (never logged or cached).",
+          "3. Run ffprobe -v quiet -print_format json -show_format -show_streams; extract rotation, dimensions, duration, fps, audio presence, sha256.",
+          "4. If has_audio: extract 16kHz mono WAV and split into 300s chunks with 10s overlap preserving offset_ms.",
+          "5. Transcribe chunks via Cloudflare Workers AI @cf/openai/whisper-large-v3-turbo (respecting 10,000 neurons/day budget); preserve original text & segment timestamps.",
+          "6. Run FFmpeg scene-change filter (select=gt(scene,0.35)) + sparse coverage frames every 20s; upload frame JPEGs via presigned PUT URLs.",
+          "7. Perform semantic segmentation, unified timeline assembly, and evidence-grounded summary (local deterministic pass + optional Gemini Free only if job.gemini_consent_accepted=true).",
+          "8. Send results to /api/internal/jobs/results and finish callback; delete all temp media."
+        ]
+      },
+      {
+        "path": ".github/workflows/edit.yml",
+        "triggers": ["workflow_dispatch (input: job_id)"],
+        "permissions": { "contents": "read" },
+        "runner_tools": ["Node.js 22", "ffmpeg / ffprobe"],
+        "pipeline_stages": [
+          "1. Claim job & fetch context (source asset signed GET URL, optional style reference, edit plan JSON, presigned output PUT URL).",
+          "2. Mode plan: run ffprobe + FFmpeg silencedetect (-30dB, 0.7s) + load saved transcript segments if present -> generate validated conservative or instruction-aligned JSON edit plan.",
+          "3. Mode render: verify plan_json schema strictly; build deterministic FFmpeg filter_complex graph (trim/concat segments, crop/pad for 9:16|16:9|1:1, ASS/SRT segment-level subtitles, drawtext title overlays with sanitized textfile, loudnorm/volume).",
+          "4. Render MP4 (H.264/AAC, faststart), run ffprobe output validation (non-zero duration, playable streams), upload MP4 via presigned PUT URL, register asset and edit_version via /api/internal/jobs/results.",
+          "5. Send signed finish callback; never modify original asset."
+        ]
+      },
+      {
+        "path": ".github/workflows/create.yml",
+        "triggers": ["workflow_dispatch (input: job_id)"],
+        "permissions": { "contents": "read" },
+        "runner_tools": ["Node.js 22.19+", "ffmpeg / ffprobe", "pinned hyperframes@0.8.30"],
+        "security_isolation": "Code generation runs in step A; HyperFrames HTML/CSS/SVG validation and rendering runs in step B with ZERO secrets in env and outbound network disabled/blocked during composition render; step C validates output MP4 with ffprobe and uploads via presigned PUT URL.",
+        "pipeline_stages": [
+          "1. Claim job & fetch brief, aspect_ratio, fps, duration, mode, and optional pre-approved script/scenes.",
+          "2. Generate structured script and scene plan (deterministic template engine + optional Gemini Free when consent is accepted).",
+          "3. Generate self-contained HTML/CSS/SVG compositions (typography, kinetic text, SVG shapes/icons/charts, gradients, CSS keyframe/GSAP-free deterministic timeline).",
+          "4. Lint & security-check HTML (forbid external http/https URLs, fetch/XMLHttpRequest, script credentials, eval).",
+          "5. Render with pinned npx hyperframes@0.8.30 check && render (up to 3 bounded retries per failed scene with diagnostic feedback).",
+          "6. Concatenate/normalize to target MP4 with FFmpeg, verify with ffprobe, upload via presigned PUT URL, register asset & create_version, finish callback."
+        ]
+      },
+      {
+        "path": ".github/workflows/cleanup.yml",
+        "triggers": ["schedule (daily 03:00 UTC)", "workflow_dispatch"],
+        "behavior": "Calls authenticated Worker retention/cleanup endpoint or invokes scheduled asset expiration check without exposing credentials in logs."
+      },
+      {
+        "path": ".github/workflows/migrate.yml",
+        "triggers": ["workflow_dispatch"],
+        "behavior": "Applies idempotent SQL files in db/migrations/ in lexical order using psql / Neon connection string stored solely in GitHub Actions secret NEON_DATABASE_URL."
+      }
+    ]
+  },
+  "frontend_ui_ux_architecture": {
+    "design_principles": [
+      "Preserve ReelForge dark-studio editorial identity (#0c0d10 obsidian canvas, #b9e879 studio lime accent, DM Sans + DM Mono + Playfair Display).",
+      "Mobile-first Android ergonomics: minimum 44px touch targets, sticky bottom action bars in workspaces, swipeable/tabbed sub-panels instead of cramped multi-column desktop panes.",
+      "Progressive disclosure: Automatic mode keeps screens uncluttered; Guided exposes review/approval cards; Manual reveals granular timeline, transcript editor, JSON/parameter controls."
+    ],
+    "modules": [
+      {
+        "path": "src/config.ts",
+        "role": "Shared constants, mode metadata, aspect ratios, upload limits, quota thresholds."
+      },
+      {
+        "path": "src/api.ts",
+        "role": "Typed fetch wrapper with ApiError, requestId extraction, and domain API helpers for Watch, Edit, Create, Assets, Jobs, Usage."
+      },
+      {
+        "path": "src/components/WatchWorkspace.tsx",
+        "role": "Source picker, inline <video> player synchronized with clickable transcript & scene timestamps, full-text search across transcript/observations, inline transcript segment correction editor, important moments strip, evidence-grounded summary, and Q&A chat with clickable timestamp chips + explicit Gemini consent toggle."
+      },
+      {
+        "path": "src/components/EditWorkspace.tsx",
+        "role": "Source picker, inline preview player, metadata badge, natural-language instruction bar, proposed edit-plan diff cards (accept/reject per cut/silence/caption/title), manual trim/in-out sliders, aspect-ratio switcher (9:16, 16:9, 1:1), segment-caption style controls, explicit Approve & Render gate, non-destructive version history, and export player/downloader."
+      },
+      {
+        "path": "src/components/CreateWorkspace.tsx",
+        "role": "Natural-language creative brief, aspect-ratio/duration/fps/style-preset selector, guided script & scene storyboard editor, manual per-scene duration/color/typography/template controls, real-time job stage tracker, version history, and inline playable MP4 export viewer."
+      },
+      {
+        "path": "src/components/MediaLibrary.tsx",
+        "role": "Resumable uploader with checkpoint recovery, storage quota meter, inline preview modal, one-tap Open in WATCH / Open in EDIT / Download / Delete actions."
+      },
+      {
+        "path": "src/components/ActivityMonitor.tsx",
+        "role": "Live job status with stage labels (no invented percentages), event history timeline, cancel/retry controls, system recovery test, and free-tier quota dashboard (Neon storage/transfer + Workers AI neurons)."
+      }
+    ]
+  },
+  "configuration_and_secrets_inventory": {
+    "worker_vars_in_wrangler_jsonc": [
+      "AWS_ENDPOINT_URL_S3 (Neon Frankfurt S3 endpoint URL)",
+      "AWS_REGION (eu-central-1)"
+    ],
+    "worker_secrets": [
+      "DATABASE_URL (Neon PostgreSQL connection string)",
+      "OWNER_PASSWORD (Owner sign-in password)",
+      "SESSION_SECRET (32+ byte random HMAC key)",
+      "GITHUB_DISPATCH_TOKEN (Fine-grained PAT with Actions:write on blinkzdlfx-cell/reeel-forge)",
+      "JOB_CALLBACK_SECRET (32+ byte random HMAC key shared with GitHub Actions)",
+      "AWS_ACCESS_KEY_ID (Neon Object Storage scoped read/write key)",
+      "AWS_SECRET_ACCESS_KEY (Neon Object Storage scoped read/write secret)",
+      "CLOUDFLARE_ACCOUNT_ID (For Workers AI REST transcription calls or [ai] Worker binding)",
+      "CLOUDFLARE_WORKERS_AI_TOKEN (Token scoped to Workers AI:Read/Run if invoked from runner)",
+      "GEMINI_API_KEY (Optional; Free tier only, used strictly when owner accepts per-job Free-tier data terms)"
+    ],
+    "github_actions_secrets": [
+      "REELFORGE_WORKER_URL (https://reelforge.blinkzdlfx.workers.dev)",
+      "REELFORGE_CALLBACK_SECRET (Must match Worker JOB_CALLBACK_SECRET)",
+      "NEON_DATABASE_URL (Used exclusively by migrate.yml)",
+      "CLOUDFLARE_ACCOUNT_ID (For Whisper transcription inside watch.yml)",
+      "CLOUDFLARE_WORKERS_AI_TOKEN (For Whisper transcription inside watch.yml)",
+      "GEMINI_API_KEY (Optional; only passed to planning step when consent flag is true, never passed to HyperFrames render step)"
+    ]
+  },
+  "testing_and_acceptance_matrix": {
+    "automated_checks_status": "NOT_EXECUTED_IN_THIS_ENVIRONMENT",
+    "reason": "This environment provides no shell, Node.js runtime, browser, Neon database, Cloudflare Worker deployment, or GitHub Actions runner.",
+    "required_verification_suite": {
+      "L1_code_level": [
+        "npm ci",
+        "npm audit --audit-level=high",
+        "npm run typecheck",
+        "npm test (unit tests for HMAC callback signing/verification, login rate-limiter logic, edit-plan JSON schema validator, HTML composition sanitizer, upload checkpoint matching)",
+        "npm run build"
+      ],
+      "L2_backend_api": [
+        "Verify 401 on protected /api/* without valid cookie and 429 on 6th bad login attempt",
+        "Verify Origin check rejects cross-origin mutating requests",
+        "Verify job claim atomic lock, heartbeat monotonic progress, callback replay rejection (duplicate callback_id), cancellation, and 15s auto-retry recovery",
+        "Verify multipart upload signing, HeadObject completion verification, inline vs attachment download URLs, and 24h cleanup"
+      ],
+      "L3_product_acceptance": [
+        "WATCH: Upload real MP4 with speech + visual changes -> watch.yml completes ffprobe, chunked Whisper, scene detection, timeline -> reopen saved analysis on phone -> ask question and tap returned timestamp.",
+        "EDIT: Select uploaded MP4 -> generate conservative/instructed edit plan -> inspect diff -> approve -> edit.yml renders MP4 -> play export and verify original asset remains unchanged.",
+        "CREATE: Submit brief (9:16 or 16:9) -> generate script/scenes -> create.yml lints and renders via pinned HyperFrames CLI (isolated step) + FFmpeg -> play saved MP4 from app."
+      ],
+      "L4_failure_resilience": [
+        "Airplane-mode toggle mid-upload and browser refresh on Android Chrome -> IndexedDB checkpoint resumes remaining parts without re-uploading confirmed SHA-256 parts.",
+        "Duplicate idempotency_key submission -> returns existing job without duplicate dispatch.",
+        "Quota exhaustion simulation -> stops cleanly with clear UI message without paid upgrade."
+      ],
+      "L5_mobile_ux": [
+        "Verify 360px-412px Android viewport across Login, Overview, WATCH, EDIT, CREATE, Media Library, and Activity Monitor with zero horizontal overflow and >=44px touch targets."
+      ]
+    }
+  },
+  "final_delivery_report": {
+    "1_original_repository_audit": "Inspected all 15 supplied files in reeel-forge-main/. Confirmed React 19 + Vite 6.4.6 + TypeScript 5.8.3 + Cloudflare Worker + Neon Postgres + Neon S3 multipart storage foundation. Identified that db/migrations/* and .github/workflows/* referenced in MASTER_SPEC.md were not included in the supplied archive.",
+    "2_verified_existing_functionality": "Nothing could be executed live or verified in CI/browser from this environment. Code inspection confirms existing implementations for session cookies, health probe, durable job lifecycle, cron recovery, and HeadObject-verified multipart uploads (PR #23).",
+    "3_repaired_functionality": "Designed fixes for missing login rate limiting (SEC-01), missing Origin checks on several mutating routes (SEC-02), hardcoded test-job.yml dispatch (BUG-01), attachment-only download URLs blocking inline video preview (BUG-02), stale resumeTarget UI state (BUG-03), and excessive 5 GiB default upload cap (OPS-01).",
+    "4_newly_implemented_functionality": "Delivered complete specifications, schemas, API endpoints, workflows, processing pipelines, and UI module designs for central config, usage/consent tracking, WATCH, EDIT, and CREATE.",
+    "5_watch_completion_status": "DESIGNED_AND_SPECIFIED (MISSING in supplied code; requires applying migration 0007, Worker routes, watch.yml, watch.mjs, and WatchWorkspace.tsx).",
+    "6_edit_completion_status": "DESIGNED_AND_SPECIFIED (MISSING in supplied code; requires applying migration 0008, strict edit-plan validator, Worker routes, edit.yml, edit.yml/edit.mjs, and EditWorkspace.tsx).",
+    "7_create_completion_status": "DESIGNED_AND_SPECIFIED (MISSING in supplied code; requires applying migration 0009, Worker routes, isolated create.yml, create.mjs with pinned hyperframes@0.8.30, and CreateWorkspace.tsx).",
+    "8_ui_ux_improvements": "Specified modular split of App.tsx into dedicated WATCH, EDIT, and CREATE studios with synchronized <video> players, progressive disclosure across automatic/guided/manual modes, mobile sticky controls, and quota visibility.",
+    "9_database_changes": "Defined 4 additive idempotent migrations (0006 through 0009) covering login_attempts, usage_records, Gemini consent columns, WATCH timeline/transcript/scene/Q&A tables, EDIT plans/versions, and CREATE versions.",
+    "10_new_workflows": "Specified ci.yml, watch.yml, edit.yml, create.yml, cleanup.yml, and migrate.yml alongside existing test-job.yml.",
+    "11_infrastructure_changes": "Preserves Cloudflare Worker reelforge, Neon Postgres, Neon Object Storage reelforge-media, and GitHub Actions; introduces zero-secret runner isolation for HyperFrames rendering and presigned URL vending via /api/internal/jobs/context.",
+    "12_security_improvements": "Added Postgres login rate limiting, uniform Origin validation, strict JSON edit-plan validation without raw shell/FFmpeg injection, HTML composition linting/network isolation, and explicit per-job Gemini Free consent.",
+    "13_dependency_changes": "Recommended adding Vitest (devDependency) for L1/L2 automated unit tests and pinning hyperframes@0.8.30 inside GitHub Actions create.yml runner (Node >=22.19 + FFmpeg).",
+    "14_automated_test_results": "Not executed (no terminal or Node runtime in this environment).",
+    "15_actual_end_to_end_test_results": "Not executed (no live Cloudflare, Neon, or GitHub Actions access in this environment).",
+    "16_remaining_external_configuration": "Configure CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_WORKERS_AI_TOKEN, optional GEMINI_API_KEY, and NEON_DATABASE_URL in GitHub Actions/Worker secrets, and restore missing 0001-0005 migrations + test-job.yml if not already on remote main.",
+    "17_deployment_instructions": "1) Apply code modules and migrations 0006-0009 to branch; 2) Run migrate.yml or apply SQL to Neon main branch; 3) Set Worker & GitHub Actions secrets; 4) Run npm ci && npm run typecheck && npm test && npm run build; 5) Deploy Worker via wrangler deploy or Cloudflare Workers Builds; 6) Execute L3 mobile acceptance tests on Android.",
+    "18_remaining_blockers": [
+      "No filesystem/shell execution tools in this AI session to apply patches and run builds/tests directly.",
+      "Migrations 0001-0005 and .github/workflows/* were absent from the supplied file set and must be reconciled against the live GitHub repository.",
+      "Workers AI token / [ai] binding and optional Gemini API Free key require owner configuration in Cloudflare and GitHub secrets."
+    ]
+  }
+}

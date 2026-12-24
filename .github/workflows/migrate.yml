@@ -1,0 +1,24 @@
+name: ReelForge Database Migrations
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply idempotent SQL migrations
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$NEON_DATABASE_URL" || { echo "Missing NEON_DATABASE_URL"; exit 1; }
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          for file in $(ls db/migrations/*.sql | sort); do
+            echo "Applying $file"
+            psql "$NEON_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
+          done

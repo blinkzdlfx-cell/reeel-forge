@@ -1,0 +1,35 @@
+name: ReelForge WATCH Analysis
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Queued WATCH analysis job ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: reelforge-watch-${{ inputs.job_id }}
+  cancel-in-progress: false
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run WATCH pipeline
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          REELFORGE_WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          REELFORGE_CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKERS_AI_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_AI_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node scripts/watch.mjs

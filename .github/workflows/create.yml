@@ -1,0 +1,44 @@
+name: ReelForge CREATE Motion Graphics
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Queued CREATE render job ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: reelforge-create-${{ inputs.job_id }}
+  cancel-in-progress: false
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Step A - Claim job and generate validated compositions
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          REELFORGE_WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          REELFORGE_CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node scripts/create.mjs --phase=prepare
+      - name: Step B - Isolated zero-secret HyperFrames render
+        env:
+          HYPERFRAMES_VERSION: "0.8.30"
+          NO_COLOR: "1"
+        run: node scripts/create.mjs --phase=render
+      - name: Step C - Validate MP4, upload output, and finish job
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          REELFORGE_WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          REELFORGE_CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+        run: node scripts/create.mjs --phase=upload

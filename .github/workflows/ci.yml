@@ -12,15 +12,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - run: npm install --package-lock-only
       - run: npm ci
       - run: npm audit --audit-level=high
-      - name: Report dependency advisories
-        run: |
-          npm audit --json > audit-report.json || true
-          node -e 'const a=require("./audit-report.json"); for (const [name,v] of Object.entries(a.vulnerabilities||{})) console.log(`${name}: ${v.severity}; fix=${JSON.stringify(v.fixAvailable)}`)'
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build

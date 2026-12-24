@@ -1,0 +1,30 @@
+name: ReelForge Daily Cleanup
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger authenticated retention cleanup
+        env:
+          WORKER_URL: ${{ secrets.REELFORGE_WORKER_URL }}
+          CALLBACK_SECRET: ${{ secrets.REELFORGE_CALLBACK_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$WORKER_URL"
+          test -n "$CALLBACK_SECRET"
+          event_id="$(cat /proc/sys/kernel/random/uuid)"
+          timestamp="$(date +%s)"
+          body='{"source":"scheduled_cleanup"}'
+          signature="$(printf '%s' "$timestamp.$event_id.$body" | openssl dgst -sha256 -hmac "$CALLBACK_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+          curl --silent --show-error --fail-with-body \
+            -H "content-type: application/json" \
+            -H "x-rf-timestamp: $timestamp" \
+            -H "x-rf-event-id: $event_id" \
+            -H "x-rf-signature: $signature" \
+            --data "$body" "$WORKER_URL/api/internal/cleanup"
