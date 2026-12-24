@@ -25,6 +25,10 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: npm ci
+      - name: Verify production database schema before tests and build
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: npm run schema:check
       - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm run lint
