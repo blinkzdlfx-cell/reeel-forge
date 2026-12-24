@@ -18,6 +18,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { CONFIG, workflowForJob } from "./config.ts";
+import { isMissingMultipartUploadError, isObjectDeleteComplete } from "./storage-utils.ts";
 import {
   buildDeterministicCreatePlan,
   rankWatchEvidence,
@@ -299,8 +300,7 @@ async function abortMultipartIfPresent(s3: S3Client, bucket: string, key: string
   try {
     await s3.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }));
   } catch (error) {
-    const value = error as { name?: string; $metadata?: { httpStatusCode?: number } };
-    if (value.$metadata?.httpStatusCode === 404 || value.name === "NoSuchUpload" || value.name === "NotFound") return;
+    if (isMissingMultipartUploadError(error)) return;
     throw error;
   }
 }
@@ -309,7 +309,7 @@ async function deleteStoredObject(s3: S3Client, bucket: string, key: string) {
   const signedUrl = await getSignedUrl(s3, new DeleteObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: 60 });
   const response = await fetch(signedUrl, { method: "DELETE" });
   // DELETE is idempotent: a missing object is already in the desired state.
-  if (!response.ok && response.status !== 404) {
+  if (!isObjectDeleteComplete(response.status)) {
     throw new Error("Object deletion failed with HTTP " + response.status);
   }
 }
