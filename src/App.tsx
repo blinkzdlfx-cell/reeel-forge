@@ -33,6 +33,15 @@ type UploadProgress = {
   percent: number;
 };
 
+function NavigationIcon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    create: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Zm7 11 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z",
+    edit: "M4 16.5V20h3.5L19.8 7.7a2 2 0 0 0-2.8-2.8L4 17.9ZM15.6 6.3l2.1 2.1",
+    library: "M4 7.5h6l1.7 2H20v9H4v-11Zm0 0V5h6l1.7 2H20v2.5",
+  };
+  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d={paths[name] || paths.library} /></svg>;
+}
+
 const products: { id: Product | "MEDIA"; label: string; title: string; description: string; number: string }[] = [
   { id: "CREATE", label: "START WITH AN IDEA", title: "Create a video", description: "Turn a brief into a polished motion-graphics video.", number: "01" },
   { id: "EDIT", label: "REFINE YOUR FOOTAGE", title: "Edit a video", description: "Shape existing footage with controlled, non-destructive edits.", number: "02" },
@@ -502,9 +511,9 @@ export default function App() {
   }
 
   const navItems: { id: View; label: string; icon: string }[] = [
-    { id: "create", label: "Create video", icon: "✦" },
-    { id: "edit", label: "Edit video", icon: "✎" },
-    { id: "media", label: "My videos", icon: "▣" },
+    { id: "create", label: "Create video", icon: "create" },
+    { id: "edit", label: "Edit video", icon: "edit" },
+    { id: "media", label: "My videos", icon: "library" },
   ];
 
   function openWorkspace(product: Product, assetId?: string) {
@@ -549,7 +558,7 @@ export default function App() {
                 className={view === item.id || (item.id === "media" && view === "watch") ? "nav-item active" : "nav-item"}
                 onClick={() => setView(item.id)}
               >
-                <span className="nav-icon">{item.icon}</span>
+                <span className="nav-icon"><NavigationIcon name={item.icon} /></span>
                 {item.label}
                 {view === item.id && <span className="nav-indicator" />}
               </button>
