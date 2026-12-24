@@ -12,7 +12,7 @@ import {
   AbortMultipartUploadCommand,
   GetObjectCommand,
   PutObjectCommand,
-  HeadObjectCommand,
+  ListObjectsV2Command,
   DeleteObjectCommand,
   PutBucketCorsCommand,
 } from "@aws-sdk/client-s3";
@@ -280,15 +280,14 @@ function storageClient(env: Env) {
 }
 
 async function storedObjectSize(s3: S3Client, bucket: string, key: string): Promise<number | null> {
-  try {
-    const result = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
-    const size = Number(result.ContentLength);
-    return Number.isSafeInteger(size) && size >= 0 ? size : null;
-  } catch (error) {
-    const value = error as { $metadata?: { httpStatusCode?: number }; name?: string };
-    if (value.$metadata?.httpStatusCode === 404 || value.name === "NotFound" || value.name === "NoSuchKey") return null;
-    throw error;
-  }
+  // Neon Object Storage can return a non-standard XML error for HEAD on a missing
+  // multipart object. ListObjectsV2 provides a compatible existence/size check
+  // without relying on HeadObject's error deserializer.
+  const result = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }));
+  const object = (result.Contents || []).find((item) => item.Key === key);
+  if (!object || object.Size === undefined) return null;
+  const size = Number(object.Size);
+  return Number.isSafeInteger(size) && size >= 0 ? size : null;
 }
 
 function safeFilename(value: string) {
