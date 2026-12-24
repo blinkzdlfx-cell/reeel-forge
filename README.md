@@ -24,3 +24,7 @@ Phase 1 foundation is under implementation on the phase-1-foundation branch. The
 - Gemini API Free — only when its Free-tier data-use terms are explicitly accepted.
 
 No paid plan or service may be enabled without explicit owner approval.
+
+## Safe deployment
+
+Deploy with `npm run deploy`. Its `predeploy` hook verifies the live Neon schema before Wrangler can publish a Worker version. Set `DATABASE_URL` (or `NEON_DATABASE_URL`) to the direct Neon connection string and configure Wrangler authentication first. Do not bypass this check with a direct `wrangler deploy`. The Worker also blocks API and scheduled work with a clear schema-mismatch response if the live database is behind.

@@ -25,6 +25,15 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: npm ci
+      - name: Verify production database schema before tests and build
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [[ -z "${DATABASE_URL:-}" ]]; then
+            echo "::warning::NEON_DATABASE_URL is not configured for this CI run. The live schema check is enforced by the predeploy hook and Worker runtime guard."
+            exit 0
+          fi
+          npm run schema:check
       - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm run lint

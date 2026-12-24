@@ -33,10 +33,19 @@ type UploadProgress = {
   percent: number;
 };
 
-const products: { id: Product; label: string; title: string; description: string; number: string }[] = [
-  { id: "WATCH", label: "UNDERSTAND", title: "Explore every moment", description: "Analyse a video and ask questions about what happens.", number: "01" },
-  { id: "EDIT", label: "TRANSFORM", title: "Shape the story", description: "Refine footage with controlled, non-destructive edits.", number: "02" },
-  { id: "CREATE", label: "GENERATE", title: "Create from an idea", description: "Build motion-graphics videos without source footage.", number: "03" },
+function NavigationIcon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    create: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Zm7 11 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z",
+    edit: "M4 16.5V20h3.5L19.8 7.7a2 2 0 0 0-2.8-2.8L4 17.9ZM15.6 6.3l2.1 2.1",
+    library: "M4 7.5h6l1.7 2H20v9H4v-11Zm0 0V5h6l1.7 2H20v2.5",
+  };
+  return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d={paths[name] || paths.library} /></svg>;
+}
+
+const products: { id: Product | "MEDIA"; label: string; title: string; description: string; number: string }[] = [
+  { id: "CREATE", label: "START WITH AN IDEA", title: "Create a video", description: "Turn a brief into a polished motion-graphics video.", number: "01" },
+  { id: "EDIT", label: "REFINE YOUR FOOTAGE", title: "Edit a video", description: "Shape existing footage with controlled, non-destructive edits.", number: "02" },
+  { id: "MEDIA", label: "YOUR PROJECTS", title: "My videos", description: "Upload, preview, analyze, and manage your media.", number: "03" },
 ];
 
 export default function App() {
@@ -502,12 +511,9 @@ export default function App() {
   }
 
   const navItems: { id: View; label: string; icon: string }[] = [
-    { id: "overview", label: "Overview", icon: "⌂" },
-    { id: "watch", label: "WATCH", icon: "◉" },
-    { id: "edit", label: "EDIT", icon: "✂" },
-    { id: "create", label: "CREATE", icon: "✦" },
-    { id: "media", label: "Media library", icon: "▤" },
-    { id: "activity", label: "Activity", icon: "◷" },
+    { id: "create", label: "Create video", icon: "create" },
+    { id: "edit", label: "Edit video", icon: "edit" },
+    { id: "media", label: "My videos", icon: "library" },
   ];
 
   function openWorkspace(product: Product, assetId?: string) {
@@ -549,10 +555,10 @@ export default function App() {
             {navItems.map((item) => (
               <button
                 key={item.id}
-                className={view === item.id ? "nav-item active" : "nav-item"}
+                className={view === item.id || (item.id === "media" && view === "watch") ? "nav-item active" : "nav-item"}
                 onClick={() => setView(item.id)}
               >
-                <span className="nav-icon">{item.icon}</span>
+                <span className="nav-icon"><NavigationIcon name={item.icon} /></span>
                 {item.label}
                 {view === item.id && <span className="nav-indicator" />}
               </button>
@@ -569,10 +575,10 @@ export default function App() {
             {navItems.map((item) => (
               <button
                 key={item.id}
-                className={view === item.id ? "mobile-nav-item active" : "mobile-nav-item"}
+                className={view === item.id || (item.id === "media" && view === "watch") ? "mobile-nav-item active" : "mobile-nav-item"}
                 onClick={() => setView(item.id)}
               >
-                {item.label === "Media library" ? "Media" : item.label}
+                {item.label}
               </button>
             ))}
           </div>
@@ -617,8 +623,8 @@ export default function App() {
               <section className="welcome">
                 <div>
                   <p className="eyebrow">YOUR CREATIVE WORKSPACE</p>
-                  <h1>Good work starts<br /><em>with a clear frame.</em></h1>
-                  <p className="welcome-copy">Choose a studio workspace to get started. Your original media stays untouched.</p>
+                  <h1>Bring your next<br /><em>video to life.</em></h1>
+                  <p className="welcome-copy">Create from an idea, refine your footage, or pick up where you left off.</p>
                 </div>
                 <div className="mode-box">
                   <span className="mode-caption">WORKING MODE</span>
@@ -642,20 +648,20 @@ export default function App() {
               <div className="section-heading">
                 <div>
                   <p className="eyebrow">YOUR TOOLS</p>
-                  <h2>Choose a workspace</h2>
+                  <h2>What would you like to do?</h2>
                 </div>
                 <span className="section-note">01 — 03</span>
               </div>
 
               <section className="product-grid" aria-label="ReelForge products">
                 {products.map((p) => (
-                  <button className="product-card" key={p.id} onClick={() => openWorkspace(p.id)}>
+                  <button className="product-card" key={p.id} onClick={() => p.id === "MEDIA" ? setView("media") : openWorkspace(p.id)}>
                     <div className="card-top">
                       <span className="card-index">{p.number} / WORKSPACE</span>
                       <span className="arrow">↗</span>
                     </div>
                     <p className="eyebrow">{p.label}</p>
-                    <h2>{p.id}</h2>
+                    <h2>{p.id === "MEDIA" ? "LIBRARY" : p.id}</h2>
                     <h3>{p.title}</h3>
                     <p className="card-description">{p.description}</p>
                     <span className="card-link">Open workspace <span>→</span></span>
@@ -667,10 +673,10 @@ export default function App() {
                 <div>
                   <p className="eyebrow">RECENT ACTIVITY</p>
                   <h2>Processing overview</h2>
-                  <p>Track jobs, retries and processing history.</p>
+                  <p>Check recent processing and technical details when you need them.</p>
                 </div>
                 <button className="secondary touch-btn" onClick={() => setView("activity")}>
-                  View activity <span>→</span>
+                  Open activity <span>→</span>
                 </button>
               </section>
               <div className="overview-jobs">
