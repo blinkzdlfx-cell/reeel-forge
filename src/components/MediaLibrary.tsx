@@ -148,7 +148,7 @@ export default function MediaLibrary({
 
       {assets.length === 0 ? (
         <div className="empty-library">
-          <span className="empty-icon">▤</span>
+          <span className="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7.5h6l1.8 2H21v9H3v-11Zm0 0V5h6l1.8 2H21v4" /></svg></span>
           <h2>Your library is ready</h2>
           <p>Upload a video, audio, or image file above to preview it and open it in WATCH or EDIT.</p>
         </div>
@@ -156,7 +156,7 @@ export default function MediaLibrary({
         <div className="library-grid">
           {assets.map((asset) => (
             <article className="library-card" key={asset.id}>
-              <div className="library-file-icon">▧</div>
+              <div className="library-file-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V20H6V3.5Zm8 0v4h4M9 12h6M9 15.5h6" /></svg></div>
               <div className="library-file-info">
                 <strong>{asset.original_filename || "Media file"}</strong>
                 <small>{formatBytes(asset.byte_size)} · {readable(asset.upload_status)}</small>
