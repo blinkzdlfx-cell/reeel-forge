@@ -76,13 +76,18 @@ function isSameOrigin(request: Request, url: URL): boolean {
 async function healthResponse(method: string, env: Env) {
   let status = 200;
   let payload: { ok: boolean; service: string; database: string };
-  try {
-    await neon(env.DATABASE_URL)`select 1 as ok`;
-    payload = { ok: true, service: "reelforge", database: "connected" };
-  } catch (error) {
-    logError("health_database_check_failed", error);
+  if (!env.DATABASE_URL) {
     status = 503;
-    payload = { ok: false, service: "reelforge", database: "unavailable" };
+    payload = { ok: false, service: "reelforge", database: "unconfigured" };
+  } else {
+    try {
+      await neon(env.DATABASE_URL)`select 1 as ok`;
+      payload = { ok: true, service: "reelforge", database: "connected" };
+    } catch (error) {
+      logError("health_database_check_failed", error);
+      status = 503;
+      payload = { ok: false, service: "reelforge", database: "unavailable" };
+    }
   }
   const response = json(payload, status);
   return method === "HEAD" ? new Response(null, { status, headers: response.headers }) : response;
@@ -103,7 +108,7 @@ async function sign(secret: string, value: string) {
 }
 async function hashIp(request: Request, secret: string): Promise<string> {
   const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  return b64url(await sign(secret || "reelforge", ip));
+  return b64url(await sign(secret, ip));
 }
 async function sessionToken(secret: string) {
   const p = b64url(new TextEncoder().encode(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + CONFIG.app.sessionSeconds, v: 1 })));
@@ -306,7 +311,9 @@ async function route(request: Request, env: Env) {
 
   if (pathname === "/api/login" && request.method === "POST") {
     if (!isSameOrigin(request, url)) return json({ error: "Invalid request origin." }, 403);
-    if (!env.OWNER_PASSWORD || !env.SESSION_SECRET) return json({ error: "Owner sign-in has not been configured yet." }, 503);
+    if (!env.DATABASE_URL || !env.OWNER_PASSWORD || !env.SESSION_SECRET) {
+      return json({ error: "Service configuration incomplete: authentication is unavailable." }, 503);
+    }
     const sql = neon(env.DATABASE_URL);
     const ipHash = await hashIp(request, env.SESSION_SECRET);
     const existing = await sql`select failed_count,window_started_at,locked_until from login_attempts where ip_hash=${ipHash} limit 1`;
@@ -390,7 +397,7 @@ async function route(request: Request, env: Env) {
       const job = rows[0];
       const payload = (job.payload || {}) as Record<string, unknown>;
       const s3 = storageClient(env);
-      const inputs: Record<string, string> = {};
+      const inputs: Record<string, unknown> = {};
       const outputs: Record<string, string> = {};
       if (typeof payload.source_asset_id === "string" && UUID_RE.test(payload.source_asset_id)) {
         const assetRows = await sql`select bucket_name,object_key from assets where id=${payload.source_asset_id}::uuid and upload_status='ready' and deleted_at is null limit 1`;
@@ -400,6 +407,13 @@ async function route(request: Request, env: Env) {
             new GetObjectCommand({ Bucket: String(assetRows[0].bucket_name), Key: String(assetRows[0].object_key) }),
             { expiresIn: CONFIG.storage.signedWorkerUrlExpirySeconds }
           );
+        }
+        if (job.product === "EDIT") {
+          const activeT = await sql`select t.id from transcripts t join watch_analyses w on w.id=t.analysis_id where w.asset_id=${payload.source_asset_id}::uuid and t.is_active=true order by t.version desc limit 1`;
+          if (activeT.length) {
+            const segs = await sql`select start_ms,end_ms,text from transcript_segments where transcript_id=${String(activeT[0].id)}::uuid order by segment_index asc`;
+            inputs.transcript_segments = segs;
+          }
         }
       }
       if (job.product === "EDIT" || job.product === "CREATE") {
@@ -417,6 +431,10 @@ async function route(request: Request, env: Env) {
     if (pathname === "/api/internal/jobs/results") {
       const dup = await sql`select id from job_events where callback_id=${eventId} limit 1`;
       if (dup.length) return json({ accepted: true, duplicate: true });
+      const runningRows = await sql`select id,project_id,product,payload from jobs where id=${jobId}::uuid and status='running' limit 1`;
+      if (!runningRows.length) return json({ error: "Job is not running." }, 409);
+      const job = runningRows[0];
+      const jobPayload = (job.payload || {}) as Record<string, unknown>;
       await sql`insert into job_events(job_id,event_type,stage,safe_details,callback_id) values(${jobId}::uuid,'results_recorded','results_saved','{}'::jsonb,${eventId})`;
       if (body.usage && typeof body.usage === "object") {
         const u = body.usage as Record<string, unknown>;
@@ -425,16 +443,38 @@ async function route(request: Request, env: Env) {
       }
       if (body.product === "WATCH" && body.metadata && typeof body.metadata === "object") {
         const m = body.metadata as Record<string, unknown>;
-        const jobRows = await sql`select project_id,payload from jobs where id=${jobId}::uuid limit 1`;
-        const assetId = String((jobRows[0]?.payload as Record<string, unknown>)?.source_asset_id || "");
+        const assetId = String(jobPayload.source_asset_id || "");
         if (UUID_RE.test(assetId)) {
           await sql`insert into video_metadata(asset_id,duration_seconds,byte_size,container_format,video_codec,audio_codec,width,height,rotation,fps,has_audio,sha256,raw_ffprobe)
             values(${assetId}::uuid,${Number(m.duration_seconds || 0)},${Number(m.byte_size || 0)},${String(m.container_format || "mp4")},${m.video_codec ? String(m.video_codec) : null},${m.audio_codec ? String(m.audio_codec) : null},${Number(m.width || 0)},${Number(m.height || 0)},${Number(m.rotation || 0)},${Number(m.fps || 0)},${Boolean(m.has_audio)},${m.sha256 ? String(m.sha256) : null},${JSON.stringify(m.raw_ffprobe || {})}::jsonb)
-            on conflict(asset_id) do update set duration_seconds=excluded.duration_seconds,raw_ffprobe=excluded.raw_ffprobe`;
+            on conflict(asset_id) do update set duration_seconds=excluded.duration_seconds,width=excluded.width,height=excluded.height,fps=excluded.fps,has_audio=excluded.has_audio,video_codec=excluded.video_codec,audio_codec=excluded.audio_codec,raw_ffprobe=excluded.raw_ffprobe`;
           const analyses = await sql`select id from watch_analyses where latest_job_id=${jobId}::uuid limit 1`;
           if (analyses.length) {
             const analysisId = String(analyses[0].id);
-            await sql`update watch_analyses set status='ready',summary=${String(body.summary || "")},updated_at=now() where id=${analysisId}::uuid`;
+            const importantMoments = Array.isArray(body.important_moments) ? body.important_moments : [];
+            const unifiedTimeline = Array.isArray(body.unified_timeline) ? body.unified_timeline : [];
+            const uncertaintyNotes = Array.isArray(body.uncertainty_notes) ? body.uncertainty_notes : [];
+            await sql`update watch_analyses set status='ready',summary=${String(body.summary || "")},important_moments=${JSON.stringify(importantMoments)}::jsonb,unified_timeline=${JSON.stringify(unifiedTimeline)}::jsonb,uncertainty_notes=${JSON.stringify(uncertaintyNotes)}::jsonb,updated_at=now() where id=${analysisId}::uuid`;
+
+            const scenes = Array.isArray(body.scenes) ? body.scenes : [];
+            if (scenes.length) {
+              await sql`delete from video_scenes where analysis_id=${analysisId}::uuid`;
+              for (let i = 0; i < scenes.length; i++) {
+                const sc = scenes[i] as Record<string, unknown>;
+                await sql`insert into video_scenes(analysis_id,scene_index,start_ms,end_ms) values(${analysisId}::uuid,${Number(sc.scene_index ?? i)},${Math.max(0, Number(sc.start_ms || 0))},${Math.max(1, Number(sc.end_ms || 1))})`;
+              }
+            }
+
+            const observations = Array.isArray(body.visual_observations) ? body.visual_observations : [];
+            if (observations.length) {
+              await sql`delete from visual_observations where analysis_id=${analysisId}::uuid`;
+              for (const obs of observations) {
+                const o = obs as Record<string, unknown>;
+                await sql`insert into visual_observations(analysis_id,timestamp_ms,selection_reason,observation,confidence,uncertainty_flag)
+                  values(${analysisId}::uuid,${Math.max(0, Number(o.timestamp_ms || 0))},${String(o.selection_reason || "scene_change").slice(0, 64)},${o.observation !== undefined && o.observation !== null ? String(o.observation).slice(0, 1000) : null},${typeof o.confidence === "number" && Number.isFinite(o.confidence) ? o.confidence : null},${Boolean(o.uncertainty_flag)})`;
+              }
+            }
+
             const segs = Array.isArray(body.transcript_segments) ? body.transcript_segments : [];
             if (segs.length) {
               await sql`update transcripts set is_active=false where analysis_id=${analysisId}::uuid`;
@@ -442,11 +482,26 @@ async function route(request: Request, env: Env) {
               const tid = String(tRows[0].id);
               for (let i = 0; i < segs.length; i++) {
                 const s = segs[i] as Record<string, unknown>;
-                await sql`insert into transcript_segments(transcript_id,segment_index,start_ms,end_ms,text,confidence) values(${tid}::uuid,${i},${Number(s.start_ms || 0)},${Number(s.end_ms || 0)},${String(s.text || "")},${s.confidence !== undefined && s.confidence !== null ? Number(s.confidence) : null})`;
+                await sql`insert into transcript_segments(transcript_id,segment_index,start_ms,end_ms,text,confidence,uncertainty_flag) values(${tid}::uuid,${i},${Math.max(0, Number(s.start_ms || 0))},${Math.max(1, Number(s.end_ms || 1))},${String(s.text || "")},${typeof s.confidence === "number" && Number.isFinite(s.confidence) ? s.confidence : null},${Boolean(s.uncertainty_flag)})`;
               }
             }
           }
         }
+      } else if (body.product === "EDIT" && body.edit_action === "render" && typeof body.export_object_key === "string" && job.project_id) {
+        const outKey = String(body.export_object_key);
+        const outBytes = Math.max(0, Number(body.output_byte_size || 0));
+        const outDuration = Number(body.duration_seconds || 0);
+        const outAssetId = crypto.randomUUID();
+        await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status,uploaded_at)
+          values(${outAssetId}::uuid,${String(job.project_id)}::uuid,'export',${outKey},${CONFIG.storage.bucketName},${`edit-${jobId.slice(0, 8)}.mp4`},'video/mp4',${outBytes},'ready',now())`;
+        await sql`update edit_versions set status='ready',output_asset_id=${outAssetId}::uuid,duration_seconds=${outDuration} where render_job_id=${jobId}::uuid`;
+      } else if (body.product === "CREATE" && typeof body.export_object_key === "string" && job.project_id) {
+        const outKey = String(body.export_object_key);
+        const outBytes = Math.max(0, Number(body.output_byte_size || 0));
+        const outAssetId = crypto.randomUUID();
+        await sql`insert into assets(id,project_id,kind,object_key,bucket_name,original_filename,mime_type,byte_size,upload_status,uploaded_at)
+          values(${outAssetId}::uuid,${String(job.project_id)}::uuid,'export',${outKey},${CONFIG.storage.bucketName},${`create-${jobId.slice(0, 8)}.mp4`},'video/mp4',${outBytes},'ready',now())`;
+        await sql`update create_versions set status='ready',output_asset_id=${outAssetId}::uuid,updated_at=now() where render_job_id=${jobId}::uuid`;
       }
       return json({ accepted: true });
     }
@@ -489,12 +544,18 @@ async function route(request: Request, env: Env) {
         update jobs set status=${finalStatus},stage=${stage},progress=case when ${finalStatus}='succeeded' then 100 else progress end,
           error_code=${errorCode},completed_at=now(),heartbeat_at=now(),updated_at=now()
         where id=${jobId}::uuid and status='running' and exists(select 1 from accepted)
-        returning id
-      ) select id from changed`;
+        returning id,product
+      ) select id,product from changed`;
       if (!rows.length) {
         const dup = await sql`select id from job_events where callback_id=${eventId} limit 1`;
         if (dup.length) return json({ accepted: true, duplicate: true });
         return json({ error: "Job is not running or callback was already consumed." }, 409);
+      }
+      if (finalStatus !== "succeeded") {
+        const p = String(rows[0].product || "");
+        if (p === "WATCH") await sql`update watch_analyses set status=${finalStatus},updated_at=now() where latest_job_id=${jobId}::uuid`;
+        if (p === "EDIT") await sql`update edit_versions set status=${finalStatus} where render_job_id=${jobId}::uuid`;
+        if (p === "CREATE") await sql`update create_versions set status=${finalStatus},updated_at=now() where render_job_id=${jobId}::uuid`;
       }
       return json({ accepted: true });
     }
@@ -503,7 +564,10 @@ async function route(request: Request, env: Env) {
 
   // Authenticated owner API
   if (pathname.startsWith("/api/")) {
-    if (!(await valid(request, env.SESSION_SECRET || ""))) return json({ error: "Authentication required." }, 401);
+    if (!env.DATABASE_URL || !env.SESSION_SECRET) {
+      return json({ error: "Service configuration incomplete." }, 503);
+    }
+    if (!(await valid(request, env.SESSION_SECRET))) return json({ error: "Authentication required." }, 401);
     if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method) && !isSameOrigin(request, url)) {
       return json({ error: "Invalid request origin." }, 403);
     }
@@ -781,6 +845,8 @@ async function route(request: Request, env: Env) {
     const watchTranscript = pathname.match(/^\/api\/watch\/analyses\/([0-9a-f-]{36})\/transcript$/i);
     if (watchTranscript && request.method === "PATCH") {
       const id = watchTranscript[1];
+      const own = await sql`select w.id from watch_analyses w join projects p on p.id=w.project_id where w.id=${id}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
+      if (!own.length) return json({ error: "Analysis not found." }, 404);
       const body = (await request.json().catch(() => ({}))) as { segments?: Array<{ start_ms: number; end_ms: number; text: string }> };
       if (!Array.isArray(body.segments) || !body.segments.length) return json({ error: "segments array is required." }, 400);
       await sql`update transcripts set is_active=false where analysis_id=${id}::uuid`;
@@ -798,6 +864,8 @@ async function route(request: Request, env: Env) {
     const watchAsk = pathname.match(/^\/api\/watch\/analyses\/([0-9a-f-]{36})\/ask$/i);
     if (watchAsk && request.method === "POST") {
       const id = watchAsk[1];
+      const own = await sql`select w.id from watch_analyses w join projects p on p.id=w.project_id where w.id=${id}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
+      if (!own.length) return json({ error: "Analysis not found." }, 404);
       const body = (await request.json().catch(() => ({}))) as { question?: string };
       const question = String(body.question || "").trim();
       if (!question) return json({ error: "Question is required." }, 400);
@@ -818,8 +886,8 @@ async function route(request: Request, env: Env) {
     // EDIT endpoints
     if (pathname === "/api/edit/projects" && request.method === "GET") {
       const projects = await sql`select id,title,status,created_at,updated_at from projects where owner_id=${CONFIG.app.ownerId}::uuid and product='EDIT' order by updated_at desc limit 50`;
-      const plans = await sql`select * from edit_plans order by version desc limit 100`;
-      const versions = await sql`select * from edit_versions order by created_at desc limit 100`;
+      const plans = await sql`select ep.* from edit_plans ep join projects p on p.id=ep.project_id where p.owner_id=${CONFIG.app.ownerId}::uuid order by ep.version desc limit 100`;
+      const versions = await sql`select ev.* from edit_versions ev join projects p on p.id=ev.project_id where p.owner_id=${CONFIG.app.ownerId}::uuid order by ev.created_at desc limit 100`;
       return json({ projects, plans, versions });
     }
 
@@ -853,6 +921,8 @@ async function route(request: Request, env: Env) {
       const projectId = String(body.project_id || "");
       const sourceAssetId = String(body.source_asset_id || "");
       if (!UUID_RE.test(projectId) || !UUID_RE.test(sourceAssetId)) return json({ error: "project_id and source_asset_id must be valid UUIDs." }, 400);
+      const own = await sql`select a.id from assets a join projects p on p.id=a.project_id where a.id=${sourceAssetId}::uuid and p.id=${projectId}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid and a.deleted_at is null limit 1`;
+      if (!own.length) return json({ error: "Project or source asset not found." }, 404);
       const saved = await sql`insert into edit_plans(project_id,source_asset_id,version,mode,instruction,plan_json,validation_status,approval_status)
         values(${projectId}::uuid,${sourceAssetId}::uuid,(select coalesce(max(version),0)+1 from edit_plans where project_id=${projectId}::uuid),${String(body.mode || "manual")},${body.instruction ? String(body.instruction).slice(0, 500) : null},${JSON.stringify(body.plan_json)}::jsonb,'valid','pending_review') returning *`;
       return json({ plan: saved[0] }, 201);
@@ -861,11 +931,14 @@ async function route(request: Request, env: Env) {
     const editApprove = pathname.match(/^\/api\/edit\/plans\/([0-9a-f-]{36})\/approve$/i);
     if (editApprove && request.method === "POST") {
       const planId = editApprove[1];
+      const own = await sql`select ep.* from edit_plans ep join projects p on p.id=ep.project_id where ep.id=${planId}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
+      if (!own.length) return json({ error: "Edit plan not found." }, 404);
+      const planCheck = validateEditPlan(own[0].plan_json);
+      if (!planCheck.valid) return json({ error: planCheck.errors.join(" ") }, 400);
       const plans = await sql`update edit_plans set approval_status='approved',approved_at=now() where id=${planId}::uuid returning *`;
-      if (!plans.length) return json({ error: "Edit plan not found." }, 404);
       const plan = plans[0];
       const jobRows = await sql`insert into jobs(project_id,product,job_type,status,mode,payload,max_attempts)
-        values(${String(plan.project_id)}::uuid,'EDIT','edit_render','queued',${String(plan.mode)},jsonb_build_object('stage','render','source_asset_id',${String(plan.source_asset_id)}::text,'plan_json',${JSON.stringify(plan.plan_json)}::jsonb),${CONFIG.jobs.maxAttempts}) returning id,status,stage,progress`;
+        values(${String(plan.project_id)}::uuid,'EDIT','edit_render','queued',${String(plan.mode)},jsonb_build_object('stage','render','plan_approved',true,'source_asset_id',${String(plan.source_asset_id)}::text,'plan_json',${JSON.stringify(plan.plan_json)}::jsonb),${CONFIG.jobs.maxAttempts}) returning id,status,stage,progress`;
       const jobId = String(jobRows[0].id);
       const versionRows = await sql`insert into edit_versions(project_id,edit_plan_id,render_job_id,status) values(${String(plan.project_id)}::uuid,${planId}::uuid,${jobId}::uuid,'rendering') returning *`;
       if (env.GITHUB_DISPATCH_TOKEN) await sendJob(jobId, env, "EDIT", "edit_render");
@@ -875,7 +948,7 @@ async function route(request: Request, env: Env) {
     // CREATE endpoints
     if (pathname === "/api/create/projects" && request.method === "GET") {
       const projects = await sql`select id,title,status,created_at,updated_at from projects where owner_id=${CONFIG.app.ownerId}::uuid and product='CREATE' order by updated_at desc limit 50`;
-      const versions = await sql`select * from create_versions order by version desc limit 100`;
+      const versions = await sql`select cv.* from create_versions cv join projects p on p.id=cv.project_id where p.owner_id=${CONFIG.app.ownerId}::uuid order by cv.version desc limit 100`;
       return json({ projects, versions });
     }
 
@@ -900,6 +973,8 @@ async function route(request: Request, env: Env) {
     const createPatch = pathname.match(/^\/api\/create\/versions\/([0-9a-f-]{36})$/i);
     if (createPatch && request.method === "PATCH") {
       const id = createPatch[1];
+      const own = await sql`select cv.id from create_versions cv join projects p on p.id=cv.project_id where cv.id=${id}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
+      if (!own.length) return json({ error: "Version not found." }, 404);
       const body = (await request.json().catch(() => ({}))) as { scenes_json?: Array<{ html?: string }>; script_json?: Record<string, unknown> };
       if (Array.isArray(body.scenes_json)) {
         for (const s of body.scenes_json) {
@@ -920,7 +995,7 @@ async function route(request: Request, env: Env) {
     const createRender = pathname.match(/^\/api\/create\/versions\/([0-9a-f-]{36})\/render$/i);
     if (createRender && request.method === "POST") {
       const id = createRender[1];
-      const vRows = await sql`select * from create_versions where id=${id}::uuid limit 1`;
+      const vRows = await sql`select cv.* from create_versions cv join projects p on p.id=cv.project_id where cv.id=${id}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
       if (!vRows.length) return json({ error: "Version not found." }, 404);
       const v = vRows[0];
       const scenes = Array.isArray(v.scenes_json) ? v.scenes_json : [];

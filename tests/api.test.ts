@@ -309,4 +309,23 @@ describe("ReelForge L2 API integration", () => {
     const usageBody = await usageRes.json();
     expect(usageBody.storage.used_bytes).toBe(data.length);
   });
+
+  it("fails closed in NODE_ENV=production when required secrets are missing", () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevDb = process.env.DATABASE_URL;
+    const prevPw = process.env.OWNER_PASSWORD;
+    const prevSec = process.env.SESSION_SECRET;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.DATABASE_URL;
+      delete process.env.OWNER_PASSWORD;
+      delete process.env.SESSION_SECRET;
+      expect(() => createApp()).toThrow(/missing required configuration/i);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
+      if (prevPw !== undefined) process.env.OWNER_PASSWORD = prevPw;
+      if (prevSec !== undefined) process.env.SESSION_SECRET = prevSec;
+    }
+  });
 });

@@ -217,8 +217,21 @@ export default function WatchWorkspace({ mode, assets, initialAssetId, onRefresh
 
             {detail.analysis.summary && (
               <div className="studio-card compact">
-                <p className="eyebrow">GROUNDED SUMMARY</p>
+                <p className="eyebrow">
+                  GROUNDED SUMMARY{detail.analysis.transcription_status ? ` · TRANSCRIPTION ${detail.analysis.transcription_status.toUpperCase()}` : ""}
+                </p>
                 <p className="studio-copy">{detail.analysis.summary}</p>
+              </div>
+            )}
+
+            {(detail.analysis.uncertainty_notes?.length || 0) > 0 && (
+              <div className="studio-card compact">
+                <p className="eyebrow">ANALYSIS LIMITATIONS & NOTES</p>
+                <ul className="studio-copy">
+                  {detail.analysis.uncertainty_notes?.map((note, idx) => (
+                    <li key={idx}>{note}</li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -346,7 +359,7 @@ export default function WatchWorkspace({ mode, assets, initialAssetId, onRefresh
                       <span className="ts-pill">{formatTimestamp(obs.timestamp_ms)}</span>
                       <span className="timeline-body">
                         <strong>{readable(obs.selection_reason)}</strong>
-                        <small>{obs.observation || "Visual frame captured"}</small>
+                        <small>{obs.observation || "FFmpeg frame timestamp recorded (no visual description ran)"}</small>
                       </span>
                     </button>
                   ))

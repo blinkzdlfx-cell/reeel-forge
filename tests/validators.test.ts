@@ -97,6 +97,31 @@ describe("sanitizeCreateHtml", () => {
     expect(res.valid).toBe(false);
     expect(res.errors.length).toBeGreaterThanOrEqual(4);
   });
+
+  it("rejects iframe, object, embed, meta refresh, and data URIs", () => {
+    expect(sanitizeCreateHtml(`<iframe src="x.html"></iframe>`).valid).toBe(false);
+    expect(sanitizeCreateHtml(`<img src="data:text/html;base64,AAAA"/>`).valid).toBe(false);
+    expect(sanitizeCreateHtml(`<meta http-equiv="refresh" content="0">`).valid).toBe(false);
+    expect(sanitizeCreateHtml(`<object data="x"></object>`).valid).toBe(false);
+  });
+
+  it("rejects unimplemented custom crop_mode and extract_clip operation", () => {
+    const customCrop = validateEditPlan({
+      version: 1,
+      source_asset_id: VALID_UUID,
+      output: { aspect_ratio: "9:16", crop_mode: "custom", fps: 30 },
+      operations: [],
+    });
+    expect(customCrop.valid).toBe(false);
+
+    const extractClip = validateEditPlan({
+      version: 1,
+      source_asset_id: VALID_UUID,
+      output: { aspect_ratio: "source", crop_mode: "center", fps: null },
+      operations: [{ type: "extract_clip", title: "Clip", start_ms: 0, end_ms: 5000 }],
+    });
+    expect(extractClip.valid).toBe(false);
+  });
 });
 
 describe("login rate limiting", () => {

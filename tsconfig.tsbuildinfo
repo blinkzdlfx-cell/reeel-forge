@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/api.ts","./src/config.ts","./src/main.tsx","./src/upload-checkpoints.ts","./src/validators.ts","./src/worker.ts","./src/components/ActivityMonitor.tsx","./src/components/CreateWorkspace.tsx","./src/components/EditWorkspace.tsx","./src/components/MediaLibrary.tsx","./src/components/WatchWorkspace.tsx"],"version":"5.8.3"}

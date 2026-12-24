@@ -7,8 +7,7 @@ export type EditOperation =
   | { type: "remove_silence"; threshold_db: number; min_silence_ms: number; accepted?: boolean }
   | { type: "captions"; source: string; granularity: "segment" | "word_level"; style: Record<string, unknown>; accepted?: boolean }
   | { type: "title_overlay"; text: string; start_ms: number; end_ms: number; position: "top" | "center" | "bottom"; style?: Record<string, unknown>; accepted?: boolean }
-  | { type: "audio_volume"; gain_db: number; normalize_lufs?: number | null; accepted?: boolean }
-  | { type: "extract_clip"; title: string; start_ms: number; end_ms: number; accepted?: boolean };
+  | { type: "audio_volume"; gain_db: number; normalize_lufs?: number | null; accepted?: boolean };
 
 export type EditPlan = {
   version: number;
@@ -58,8 +57,8 @@ export function validateEditPlan(
     if (!["source", "9:16", "16:9", "1:1"].includes(String(out.aspect_ratio))) {
       errors.push("output.aspect_ratio must be one of source, 9:16, 16:9, 1:1.");
     }
-    if (!["center", "fit_pad", "custom"].includes(String(out.crop_mode))) {
-      errors.push("output.crop_mode must be one of center, fit_pad, custom.");
+    if (!["center", "fit_pad"].includes(String(out.crop_mode))) {
+      errors.push("output.crop_mode must be one of center or fit_pad.");
     }
     if (out.fps !== null && out.fps !== undefined) {
       if (!Number.isInteger(out.fps) || Number(out.fps) < 24 || Number(out.fps) > 60) {
@@ -81,7 +80,6 @@ export function validateEditPlan(
     "captions",
     "title_overlay",
     "audio_volume",
-    "extract_clip",
   ]);
 
   plan.operations.forEach((rawOp, idx) => {
@@ -166,16 +164,6 @@ export function validateEditPlan(
           errors.push(`${prefix}.normalize_lufs must be between -40 and -6.`);
         }
       }
-    } else if (type === "extract_clip") {
-      const title = typeof op.title === "string" ? op.title : "";
-      const start = Number(op.start_ms);
-      const end = Number(op.end_ms);
-      if (!title.trim() || title.length > 120 || hasUnsafeString(title)) {
-        errors.push(`${prefix}.title must be a safe non-empty string under 120 characters.`);
-      }
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-        errors.push(`${prefix} extract_clip requires 0 <= start_ms < end_ms.`);
-      }
     }
   });
 
@@ -208,7 +196,12 @@ export function sanitizeCreateHtml(html: string): ValidationResult {
     { pattern: /\bprocess\.env\b/i, message: "Environment access is forbidden in CREATE compositions." },
     { pattern: /\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/i, message: "Browser storage access is forbidden in CREATE compositions." },
     { pattern: /javascript\s*:/i, message: "javascript: URLs are forbidden." },
+    { pattern: /data\s*:/i, message: "data: URIs are forbidden in CREATE compositions." },
     { pattern: /\bon[a-z]+\s*=/i, message: "Inline DOM event handlers are forbidden." },
+    { pattern: /<\s*(iframe|object|embed|applet|base|form)\b/i, message: "Embedded active elements (iframe/object/embed/applet/base/form) are forbidden." },
+    { pattern: /<\s*meta[^>]*http-equiv\s*=\s*["']?refresh/i, message: "Meta refresh redirects are forbidden." },
+    { pattern: /\bsrcdoc\s*=/i, message: "srcdoc attributes are forbidden." },
+    { pattern: /<\s*script[^>]*\bsrc\s*=/i, message: "External script src attributes are forbidden." },
   ];
 
   for (const rule of rules) {
@@ -476,3 +469,197 @@ export function buildDeterministicCreatePlan(
     scenes,
   };
 }
+
+export function redactUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "[redacted-url]";
+  }
+}
+
+export function parseShowInfoTimestamps(stderr: string, durationMs: number): number[] {
+  const safeDuration = Math.max(0, Math.round(durationMs));
+  const re = /pts_time:\s*([0-9]+(?:\.[0-9]+)?)/g;
+  const seen = new Set<number>();
+  const out: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(stderr)) !== null) {
+    const sec = Number(match[1]);
+    if (!Number.isFinite(sec) || sec < 0) continue;
+    const ms = Math.min(safeDuration || Number.MAX_SAFE_INTEGER, Math.round(sec * 1000));
+    if (!seen.has(ms)) {
+      seen.add(ms);
+      out.push(ms);
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
+export function parseSilenceIntervals(
+  stderr: string,
+  durationMs: number
+): Array<{ start_ms: number; end_ms: number }> {
+  const safeDuration = Math.max(0, Math.round(durationMs));
+  const intervals: Array<{ start_ms: number; end_ms: number }> = [];
+  let currentStart: number | null = null;
+  for (const line of stderr.split(/\r?\n/)) {
+    const startMatch = line.match(/silence_start:\s*(-?[0-9]+(?:\.[0-9]+)?)/);
+    if (startMatch) {
+      const s = Math.max(0, Number(startMatch[1]));
+      if (Number.isFinite(s)) currentStart = Math.round(s * 1000);
+      continue;
+    }
+    const endMatch = line.match(/silence_end:\s*([0-9]+(?:\.[0-9]+)?)/);
+    if (endMatch) {
+      const e = Math.min(safeDuration, Math.round(Number(endMatch[1]) * 1000));
+      const s = currentStart !== null ? currentStart : 0;
+      if (Number.isFinite(e) && e > s) {
+        intervals.push({ start_ms: s, end_ms: e });
+      }
+      currentStart = null;
+    }
+  }
+  if (currentStart !== null && safeDuration > currentStart) {
+    intervals.push({ start_ms: currentStart, end_ms: safeDuration });
+  }
+  return intervals;
+}
+
+export function computeKeptIntervals(
+  durationMs: number,
+  trimOp: { start_ms: number; end_ms: number } | null,
+  cutRanges: Array<{ start_ms: number; end_ms: number }>
+): Array<{ start_ms: number; end_ms: number }> {
+  const safeDuration = Math.max(0, Math.round(durationMs));
+  if (safeDuration <= 0) return [];
+  const baseStart = trimOp ? Math.max(0, Math.min(safeDuration, Math.round(trimOp.start_ms))) : 0;
+  const baseEnd = trimOp ? Math.max(baseStart, Math.min(safeDuration, Math.round(trimOp.end_ms))) : safeDuration;
+  if (baseEnd <= baseStart) return [];
+
+  const normalizedCuts = cutRanges
+    .map((r) => ({
+      start_ms: Math.max(baseStart, Math.min(baseEnd, Math.round(r.start_ms))),
+      end_ms: Math.max(baseStart, Math.min(baseEnd, Math.round(r.end_ms))),
+    }))
+    .filter((r) => r.end_ms > r.start_ms)
+    .sort((a, b) => a.start_ms - b.start_ms);
+
+  const merged: Array<{ start_ms: number; end_ms: number }> = [];
+  for (const c of normalizedCuts) {
+    const prev = merged[merged.length - 1];
+    if (prev && c.start_ms <= prev.end_ms) {
+      prev.end_ms = Math.max(prev.end_ms, c.end_ms);
+    } else {
+      merged.push({ ...c });
+    }
+  }
+
+  const kept: Array<{ start_ms: number; end_ms: number }> = [];
+  let cursor = baseStart;
+  for (const cut of merged) {
+    if (cut.start_ms > cursor) {
+      kept.push({ start_ms: cursor, end_ms: cut.start_ms });
+    }
+    cursor = Math.max(cursor, cut.end_ms);
+  }
+  if (cursor < baseEnd) {
+    kept.push({ start_ms: cursor, end_ms: baseEnd });
+  }
+  return kept.filter((k) => k.end_ms - k.start_ms >= 50);
+}
+
+export function dedupeOverlapSegments(
+  segments: Array<{ start_ms: number; end_ms: number; text: string; confidence?: number | null }>,
+  durationMs: number
+): Array<{ start_ms: number; end_ms: number; text: string; confidence: number | null }> {
+  const safeDuration = Math.max(1, Math.round(durationMs));
+  const clamped = segments
+    .map((s) => ({
+      start_ms: Math.max(0, Math.min(safeDuration - 1, Math.round(Number(s.start_ms || 0)))),
+      end_ms: Math.max(1, Math.min(safeDuration, Math.round(Number(s.end_ms || 0)))),
+      text: String(s.text || "").trim(),
+      confidence: typeof s.confidence === "number" && Number.isFinite(s.confidence) ? s.confidence : null,
+    }))
+    .filter((s) => s.text.length > 0 && s.end_ms > s.start_ms)
+    .sort((a, b) => a.start_ms - b.start_ms || a.end_ms - b.end_ms);
+
+  const result: Array<{ start_ms: number; end_ms: number; text: string; confidence: number | null }> = [];
+  for (const seg of clamped) {
+    const prev = result[result.length - 1];
+    if (prev) {
+      const sameText = prev.text.toLowerCase() === seg.text.toLowerCase();
+      const overlaps = seg.start_ms < prev.end_ms + 500;
+      if (sameText && overlaps) {
+        continue;
+      }
+      if (seg.start_ms < prev.end_ms && seg.end_ms <= prev.end_ms) {
+        const normPrev = prev.text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const normCur = seg.text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        if (normPrev.includes(normCur)) continue;
+      }
+    }
+    result.push(seg);
+  }
+  return result;
+}
+
+export function validateFfprobeOutput(
+  probe: unknown,
+  opts: { maxBytes?: number; maxDurationSeconds?: number; allowedVideoCodecs?: string[] } = {}
+): {
+  valid: boolean;
+  errors: string[];
+  durationSeconds: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  hasAudio: boolean;
+} {
+  const errors: string[] = [];
+  const p = (probe && typeof probe === "object" ? probe : {}) as {
+    streams?: Array<Record<string, unknown>>;
+    format?: Record<string, unknown>;
+  };
+  const streams = Array.isArray(p.streams) ? p.streams : [];
+  const vStream = streams.find((s) => s.codec_type === "video");
+  const aStream = streams.find((s) => s.codec_type === "audio");
+  const durationSeconds = Number(p.format?.duration ?? vStream?.duration ?? 0);
+  const byteSize = Number(p.format?.size ?? 0);
+  const width = Number(vStream?.width ?? 0);
+  const height = Number(vStream?.height ?? 0);
+  const videoCodec = vStream?.codec_name ? String(vStream.codec_name) : null;
+  const audioCodec = aStream?.codec_name ? String(aStream.codec_name) : null;
+  const fpsRaw = String(vStream?.r_frame_rate || vStream?.avg_frame_rate || "0/1").split("/");
+  const fps = Number(fpsRaw[1]) > 0 ? Number(fpsRaw[0]) / Number(fpsRaw[1]) : 0;
+
+  if (!vStream) errors.push("Media file is missing a video stream.");
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) errors.push("Media file has invalid or zero duration.");
+  if (width <= 0 || height <= 0) errors.push("Media file has invalid or zero video dimensions.");
+  if (opts.maxDurationSeconds && durationSeconds > opts.maxDurationSeconds) {
+    errors.push(`Media duration exceeds maximum of ${opts.maxDurationSeconds}s.`);
+  }
+  if (opts.maxBytes && Number.isFinite(byteSize) && byteSize > opts.maxBytes) {
+    errors.push(`Media size exceeds maximum of ${opts.maxBytes} bytes.`);
+  }
+  if (opts.allowedVideoCodecs && videoCodec && !opts.allowedVideoCodecs.includes(videoCodec.toLowerCase())) {
+    errors.push(`Unsupported video codec: ${videoCodec}.`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : 0,
+    width,
+    height,
+    fps: Number.isFinite(fps) ? fps : 0,
+    videoCodec,
+    audioCodec,
+    hasAudio: Boolean(aStream),
+  };
+}
+

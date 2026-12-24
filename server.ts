@@ -1,3 +1,8 @@
+/**
+ * ReelForge local development, preview, and automated test server (Node.js + Express).
+ * NOTE: The production request runtime is the Cloudflare Worker (`src/worker.ts` via `wrangler.jsonc`).
+ * This server FAILS CLOSED when NODE_ENV=production if required database/auth/session secrets are missing.
+ */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -105,6 +110,7 @@ type WatchAnalysisRow = {
   asset_id: string;
   latest_job_id: string | null;
   status: string;
+  transcription_status?: string;
   summary: string | null;
   important_moments: Array<{ label: string; start_ms: number; end_ms: number }>;
   unified_timeline: Array<{ timestamp_ms: number; kind: string; label: string; detail: string }>;
@@ -192,9 +198,10 @@ function verifyPasswordScrypt(password: string, stored: string): boolean {
 }
 
 export function createApp(options: ServerOptions = {}) {
+  const isProdRuntime = process.env.NODE_ENV === "production" && !options.forceMemory;
   const DATABASE_URL = options.forceMemory ? "" : process.env.DATABASE_URL || "";
   const OWNER_PASSWORD = options.ownerPassword !== undefined ? options.ownerPassword : process.env.OWNER_PASSWORD || "";
-  const SESSION_SECRET = options.sessionSecret || process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const rawSessionSecret = options.sessionSecret || process.env.SESSION_SECRET || "";
   const GITHUB_DISPATCH_TOKEN = options.forceMemory ? "" : process.env.GITHUB_DISPATCH_TOKEN || "";
   const JOB_CALLBACK_SECRET = options.callbackSecret !== undefined ? options.callbackSecret : process.env.JOB_CALLBACK_SECRET || "";
   const AWS_ACCESS_KEY_ID = options.forceMemory ? "" : process.env.AWS_ACCESS_KEY_ID || "";
@@ -202,6 +209,17 @@ export function createApp(options: ServerOptions = {}) {
   const AWS_ENDPOINT_URL_S3 = options.forceMemory ? "" : process.env.AWS_ENDPOINT_URL_S3 || "";
   const AWS_REGION = process.env.AWS_REGION || "eu-central-1";
 
+  if (isProdRuntime) {
+    const missing: string[] = [];
+    if (!DATABASE_URL) missing.push("DATABASE_URL");
+    if (!OWNER_PASSWORD) missing.push("OWNER_PASSWORD");
+    if (!rawSessionSecret || rawSessionSecret.length < 32) missing.push("SESSION_SECRET (min 32 chars)");
+    if (missing.length > 0) {
+      throw new Error(`Refusing to start in production mode: missing required configuration: ${missing.join(", ")}`);
+    }
+  }
+
+  const SESSION_SECRET = rawSessionSecret || crypto.randomBytes(32).toString("hex");
   const USE_REAL_DB = Boolean(DATABASE_URL);
   const USE_REAL_S3 = Boolean(AWS_ACCESS_KEY_ID && AWS_SECRET_ACCESS_KEY && AWS_ENDPOINT_URL_S3);
   let corsConfiguredOrigin: string | null = null;
@@ -252,100 +270,20 @@ export function createApp(options: ServerOptions = {}) {
     if (!analysis) return;
     const asset = memAssets.get(analysis.asset_id);
     const filename = asset?.original_filename || "video.mp4";
-    const durationSec = Math.max(24, Math.min(240, Math.round((asset?.byte_size || 8_000_000) / 350_000)));
-    const durationMs = durationSec * 1000;
 
-    memVideoMeta.set(analysis.asset_id, {
-      asset_id: analysis.asset_id,
-      duration_seconds: durationSec,
-      byte_size: asset?.byte_size || 0,
-      container_format: "mp4",
-      video_codec: "h264",
-      audio_codec: "aac",
-      width: 1920,
-      height: 1080,
-      rotation: 0,
-      fps: 30,
-      has_audio: true,
-      sha256: null,
-    });
-
-    // Deactivate previous transcripts
-    for (const t of memTranscripts.values()) {
-      if (t.analysis_id === analysisId) t.is_active = false;
-    }
-    const prevVersions = Array.from(memTranscripts.values()).filter((t) => t.analysis_id === analysisId);
-    const nextVersion = prevVersions.reduce((m, t) => Math.max(m, t.version), 0) + 1;
-    const transcriptId = crypto.randomUUID();
-    const transcript: TranscriptRow = {
-      id: transcriptId,
-      analysis_id: analysisId,
-      version: nextVersion,
-      language: "en",
-      provider: "local_preview_pipeline",
-      is_active: true,
-      source_kind: "preview_stub",
-      created_at: new Date().toISOString(),
-    };
-    memTranscripts.set(transcriptId, transcript);
-
-    const q1 = Math.round(durationMs * 0.25);
-    const q2 = Math.round(durationMs * 0.55);
-    const q3 = Math.round(durationMs * 0.8);
-    const segs: TranscriptSegmentRow[] = [
-      { id: crypto.randomUUID(), transcript_id: transcriptId, segment_index: 0, start_ms: 0, end_ms: q1, text: `Opening frame for ${filename}: scene establishes the main subject and context.`, confidence: 0.94, speaker_label: "Speaker 1", uncertainty_flag: false, edited_by_owner: false },
-      { id: crypto.randomUUID(), transcript_id: transcriptId, segment_index: 1, start_ms: q1, end_ms: q2, text: "Core walkthrough and key demonstration highlights appear in the middle segment.", confidence: 0.91, speaker_label: "Speaker 1", uncertainty_flag: false, edited_by_owner: false },
-      { id: crypto.randomUUID(), transcript_id: transcriptId, segment_index: 2, start_ms: q2, end_ms: q3, text: "Visual transition emphasizes the primary outcome and comparative detail.", confidence: 0.86, speaker_label: "Speaker 1", uncertainty_flag: true, edited_by_owner: false },
-      { id: crypto.randomUUID(), transcript_id: transcriptId, segment_index: 3, start_ms: q3, end_ms: durationMs, text: "Closing recap summarizes the main takeaway and next steps.", confidence: 0.93, speaker_label: "Speaker 1", uncertainty_flag: false, edited_by_owner: false },
-    ];
-    memTranscriptSegments.set(transcriptId, segs);
-
-    const sem: SemanticSegmentRow[] = [
-      { id: crypto.randomUUID(), analysis_id: analysisId, transcript_version: nextVersion, kind: "chapter", title: "Introduction", summary: "Establishes subject and setting.", start_ms: 0, end_ms: q1, evidence_segment_ids: [segs[0].id] },
-      { id: crypto.randomUUID(), analysis_id: analysisId, transcript_version: nextVersion, kind: "chapter", title: "Main Walkthrough", summary: "Demonstrates key steps and visuals.", start_ms: q1, end_ms: q3, evidence_segment_ids: [segs[1].id, segs[2].id] },
-      { id: crypto.randomUUID(), analysis_id: analysisId, transcript_version: nextVersion, kind: "chapter", title: "Summary & Wrap-up", summary: "Recaps takeaway.", start_ms: q3, end_ms: durationMs, evidence_segment_ids: [segs[3].id] },
-    ];
-    memSemanticSegments.set(analysisId, sem);
-
-    const scenes: VideoSceneRow[] = [
-      { id: crypto.randomUUID(), analysis_id: analysisId, scene_index: 0, start_ms: 0, end_ms: q1, thumbnail_asset_id: null },
-      { id: crypto.randomUUID(), analysis_id: analysisId, scene_index: 1, start_ms: q1, end_ms: q2, thumbnail_asset_id: null },
-      { id: crypto.randomUUID(), analysis_id: analysisId, scene_index: 2, start_ms: q2, end_ms: durationMs, thumbnail_asset_id: null },
-    ];
-    memVideoScenes.set(analysisId, scenes);
-
-    const obs: VisualObservationRow[] = [
-      { id: crypto.randomUUID(), analysis_id: analysisId, timestamp_ms: 1000, selection_reason: "opening_frame", frame_asset_id: null, observation: "Opening wide frame with clear framing and lighting.", confidence: 0.9, uncertainty_flag: false },
-      { id: crypto.randomUUID(), analysis_id: analysisId, timestamp_ms: q1 + 1000, selection_reason: "scene_change", frame_asset_id: null, observation: "Scene transition into primary content focus.", confidence: 0.85, uncertainty_flag: false },
-      { id: crypto.randomUUID(), analysis_id: analysisId, timestamp_ms: q2 + 1000, selection_reason: "sparse_coverage", frame_asset_id: null, observation: "Close-up detail segment prior to closing recap.", confidence: 0.78, uncertainty_flag: true },
-    ];
-    memVisualObservations.set(analysisId, obs);
-
+    // Honest local preview behavior: NEVER invent fake transcripts, speaker identities,
+    // visual observations, confidence scores, or fake usage charges when real FFmpeg/Whisper runners are unavailable.
     analysis.status = "ready";
+    analysis.transcription_status = "unavailable";
     analysis.latest_job_id = jobId;
-    analysis.summary = `Preview timeline generated for ${filename} (${durationSec}s, ${scenes.length} scenes). Note: connect Workers AI credentials to run live Whisper audio transcription via GitHub Actions.`;
-    analysis.important_moments = [
-      { label: "Opening hook", start_ms: 0, end_ms: q1 },
-      { label: "Key demonstration", start_ms: q1, end_ms: q2 },
-      { label: "Closing takeaway", start_ms: q3, end_ms: durationMs },
+    analysis.summary = `Media "${filename}" is registered in local preview mode. Connect Neon, private S3 storage, and GitHub Actions with Cloudflare Workers AI credentials to run real FFmpeg probing, scene timestamp detection, and Whisper transcription.`;
+    analysis.important_moments = [];
+    analysis.unified_timeline = [];
+    analysis.uncertainty_notes = [
+      "Transcription unavailable: Cloudflare Workers AI runner is not connected in local preview mode.",
+      "Scene timestamps and visual observations were not generated because FFmpeg analysis did not run on this asset.",
     ];
-    analysis.unified_timeline = [
-      ...sem.map((s) => ({ timestamp_ms: s.start_ms, kind: "chapter", label: s.title, detail: s.summary || "" })),
-      ...obs.map((o) => ({ timestamp_ms: o.timestamp_ms, kind: "visual", label: o.selection_reason.replace(/_/g, " "), detail: o.observation || "" })),
-    ].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-    analysis.uncertainty_notes = ["Local preview mode used deterministic placeholder segments because external Whisper / FFmpeg runners are not configured."];
     analysis.updated_at = new Date().toISOString();
-
-    memUsage.push({
-      id: crypto.randomUUID(),
-      provider: "cloudflare_workers_ai",
-      metric: "neurons",
-      quantity: Number(((durationSec / 60) * CONFIG.quotas.whisperNeuronsPerMinute).toFixed(2)),
-      unit: "neurons",
-      period_key: periodDayKey(),
-      job_id: jobId,
-      created_at: new Date().toISOString(),
-    });
   }
 
   function scheduleMemJobRun(jobId: string) {
@@ -675,6 +613,7 @@ export function createApp(options: ServerOptions = {}) {
       }
       if (req.path === "/api/internal/jobs/results") {
         if (memCallbackIds.has(eventId)) return sendJson(res, { accepted: true, duplicate: true });
+        if (!job || job.status !== "running") return sendJson(res, { error: "Job is not running." }, 409);
         addMemEvent(jobId, "results_recorded", "results_saved", {}, eventId);
         return sendJson(res, { accepted: true });
       }
@@ -808,7 +747,7 @@ export function createApp(options: ServerOptions = {}) {
 
   app.post("/api/setup", (req: Request, res: Response) => {
     if (!checkSameOrigin(req)) return sendJson(res, { error: "Invalid request origin." }, 403);
-    if (OWNER_PASSWORD || claimedPasswordHash) {
+    if (isProdRuntime || OWNER_PASSWORD || claimedPasswordHash) {
       return sendJson(res, { error: "Owner password is already configured." }, 409);
     }
     const body = (req.body || {}) as { password?: string };
@@ -1509,7 +1448,7 @@ export function createApp(options: ServerOptions = {}) {
         status: "queued",
         mode: plan.mode,
         idempotency_key: crypto.randomUUID(),
-        payload: { stage: "render", source_asset_id: plan.source_asset_id, edit_version_id: version.id, plan_json: plan.plan_json },
+        payload: { stage: "render", plan_approved: true, source_asset_id: plan.source_asset_id, edit_version_id: version.id, plan_json: plan.plan_json },
         attempt: 0,
         max_attempts: CONFIG.jobs.maxAttempts,
         dispatch_attempts: 0,
@@ -1533,10 +1472,13 @@ export function createApp(options: ServerOptions = {}) {
       return sendJson(res, { plan, version, job }, 202);
     }
     const sql = neon(DATABASE_URL);
+    const own = await sql`select ep.* from edit_plans ep join projects p on p.id=ep.project_id where ep.id=${planId}::uuid and p.owner_id=${CONFIG.app.ownerId}::uuid limit 1`;
+    if (!own.length) return sendJson(res, { error: "Edit plan not found." }, 404);
+    const planCheck = validateEditPlan(own[0].plan_json);
+    if (!planCheck.valid) return sendJson(res, { error: planCheck.errors.join(" ") }, 400);
     const plans = await sql`update edit_plans set approval_status='approved',approved_at=now() where id=${planId}::uuid returning *`;
-    if (!plans.length) return sendJson(res, { error: "Edit plan not found." }, 404);
     const plan = plans[0];
-    const jobRows = await sql`insert into jobs(project_id,product,job_type,status,mode,payload,max_attempts) values(${String(plan.project_id)}::uuid,'EDIT','edit_render','queued',${String(plan.mode)},jsonb_build_object('stage','render','source_asset_id',${String(plan.source_asset_id)}::text,'plan_json',${JSON.stringify(plan.plan_json)}::jsonb),${CONFIG.jobs.maxAttempts}) returning id,status,stage,progress`;
+    const jobRows = await sql`insert into jobs(project_id,product,job_type,status,mode,payload,max_attempts) values(${String(plan.project_id)}::uuid,'EDIT','edit_render','queued',${String(plan.mode)},jsonb_build_object('stage','render','plan_approved',true,'source_asset_id',${String(plan.source_asset_id)}::text,'plan_json',${JSON.stringify(plan.plan_json)}::jsonb),${CONFIG.jobs.maxAttempts}) returning id,status,stage,progress`;
     const jobId = String(jobRows[0].id);
     const versionRows = await sql`insert into edit_versions(project_id,edit_plan_id,render_job_id,status) values(${String(plan.project_id)}::uuid,${planId}::uuid,${jobId}::uuid,'rendering') returning *`;
     await dispatchRealJob(jobId, "EDIT", "edit_render");

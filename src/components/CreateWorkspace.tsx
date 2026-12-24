@@ -209,7 +209,7 @@ export default function CreateWorkspace({ mode, onRefreshJobs }: Props) {
             <div className="studio-card">
               <div className="panel-heading">
                 <span className="eyebrow">SCENE {activeScene.order} EDITOR</span>
-                <span className={"job-status " + (active.status === "ready" ? "succeeded" : "running")}>
+                <span className={"job-status " + (active.status === "ready" ? "succeeded" : active.status === "failed" || active.status === "cancelled" ? "failed" : "running")}>
                   {readable(active.status)}
                 </span>
               </div>
@@ -261,9 +261,9 @@ export default function CreateWorkspace({ mode, onRefreshJobs }: Props) {
               </div>
 
               <div className="sticky-action-bar">
-                <span className="muted-label">Isolated render · HyperFrames v{CONFIG.create.hyperframesVersion}</span>
-                <button className="primary touch-btn" disabled={busy} onClick={() => void triggerRender()}>
-                  {active.status === "rendering" ? "Rendering…" : "Render MP4"}<span>↗</span>
+                <span className="muted-label">Isolated render · HyperFrames v{CONFIG.create.hyperframesVersion} (fails explicitly on error)</span>
+                <button className="primary touch-btn" disabled={busy || active.status === "rendering"} onClick={() => void triggerRender()}>
+                  {active.status === "rendering" ? "Rendering…" : active.status === "failed" ? "Retry render MP4" : "Render MP4"}<span>↗</span>
                 </button>
               </div>
             </div>

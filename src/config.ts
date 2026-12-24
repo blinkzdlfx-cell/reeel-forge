@@ -2,7 +2,7 @@ export type Product = "WATCH" | "EDIT" | "CREATE";
 export type Mode = "automatic" | "guided" | "manual";
 export type AspectRatio = "9:16" | "16:9" | "1:1";
 export type EditAspectRatio = "source" | AspectRatio;
-export type CropMode = "center" | "fit_pad" | "custom";
+export type CropMode = "center" | "fit_pad";
 export type StylePreset = "editorial-studio" | "minimal-light" | "signal-grid" | "kinetic-dark";
 
 export const CONFIG = {

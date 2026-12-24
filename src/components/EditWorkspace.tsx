@@ -292,7 +292,7 @@ export default function EditWorkspace({ mode, assets, initialAssetId, onRefreshJ
                   <strong>Export version ({v.id.slice(0, 8)})</strong>
                   <small>{readable(v.status)}{v.duration_seconds ? ` · ${v.duration_seconds}s` : ""}</small>
                 </span>
-                <span className={"job-status " + (v.status === "ready" ? "succeeded" : "running")}>{readable(v.status)}</span>
+                <span className={"job-status " + (v.status === "ready" ? "succeeded" : v.status === "failed" || v.status === "cancelled" ? "failed" : "running")}>{readable(v.status)}</span>
               </div>
             ))}
           </div>

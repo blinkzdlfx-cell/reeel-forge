@@ -48,6 +48,7 @@ export type WatchAnalysisSummary = {
   asset_id: string;
   latest_job_id: string | null;
   status: string;
+  transcription_status?: string;
   summary: string | null;
   original_filename?: string | null;
   byte_size?: number;

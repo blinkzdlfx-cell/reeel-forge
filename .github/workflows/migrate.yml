@@ -1,6 +1,12 @@
 name: ReelForge Database Migrations
 on:
   workflow_dispatch:
+    inputs:
+      confirm_apply:
+        description: Type APPLY_MIGRATIONS to apply pending SQL migrations (anything else performs dry-run listing only)
+        required: true
+        type: string
+        default: DRY_RUN
 permissions:
   contents: read
 jobs:
@@ -11,14 +17,30 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Apply idempotent SQL migrations
+      - name: Review or apply idempotent SQL migrations
         env:
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          CONFIRM_APPLY: ${{ inputs.confirm_apply }}
         run: |
           set -euo pipefail
+          echo "Migration files present:"
+          ls -1 db/migrations/*.sql | sort
+          if [[ "$CONFIRM_APPLY" != "APPLY_MIGRATIONS" ]]; then
+            echo "Dry-run complete. No database changes were applied."
+            exit 0
+          fi
           test -n "$NEON_DATABASE_URL" || { echo "Missing NEON_DATABASE_URL"; exit 1; }
           sudo apt-get update && sudo apt-get install -y postgresql-client
+          psql "$NEON_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
           for file in $(ls db/migrations/*.sql | sort); do
-            echo "Applying $file"
-            psql "$NEON_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
+            base="$(basename "$file")"
+            [[ "$base" =~ ^[0-9]{4}_[a-z0-9_]+\.sql$ ]] || { echo "Unexpected migration filename: $base"; exit 1; }
+            ver="${base%.sql}"
+            applied="$(psql "$NEON_DATABASE_URL" -v ver="$ver" -tAc "SELECT 1 FROM schema_migrations WHERE version = :'ver' LIMIT 1;")"
+            if [[ "$applied" == "1" ]]; then
+              echo "Skipping already-applied migration: $ver"
+              continue
+            fi
+            echo "Applying $base"
+            psql "$NEON_DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -v ver="$ver" -f "$file" -c "INSERT INTO schema_migrations (version) VALUES (:'ver') ON CONFLICT DO NOTHING;"
           done
