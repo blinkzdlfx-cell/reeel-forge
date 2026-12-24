@@ -785,7 +785,7 @@ async function route(request: Request, env: Env) {
       if (!rows.length) return json({ error: "Unfinished upload not found." }, 404);
       const asset = rows[0];
       if (asset.upload_id) {
-        await storageClient(env).send(new AbortMultipartUploadCommand({ Bucket: String(asset.bucket_name), Key: String(asset.object_key), UploadId: String(asset.upload_id) }));
+        await abortMultipartIfPresent(storageClient(env), String(asset.bucket_name), String(asset.object_key), String(asset.upload_id));
       }
       await sql`update assets set upload_status='failed',upload_id=null where id=${asset.id}::uuid`;
       return json({ discarded: true });
